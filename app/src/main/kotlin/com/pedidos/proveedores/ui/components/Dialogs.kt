@@ -13,14 +13,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +46,7 @@ import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.Proveedor
 import com.pedidos.proveedores.domain.parser.PriceParser
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProveedorFormDialog(
   initial: Proveedor? = null,
@@ -50,13 +56,32 @@ fun ProveedorFormDialog(
   var nombre by remember { mutableStateOf(initial?.nombre.orEmpty()) }
   var telefono by remember { mutableStateOf(initial?.telefonoWhatsApp.orEmpty()) }
   var notas by remember { mutableStateOf(initial?.notas.orEmpty()) }
+  var pedidoMinUsdText by remember {
+    mutableStateOf(initial?.pedidoMinimoUsd?.let { PriceParser.formatQuantity(it) }.orEmpty())
+  }
+  var pedidoMinBultosText by remember {
+    mutableStateOf(initial?.pedidoMinimoBultos?.toString().orEmpty())
+  }
+  var diasPedido by remember { mutableStateOf(initial?.diasPedidoSet() ?: emptySet()) }
+  var diasDespacho by remember { mutableStateOf(initial?.diasDespachoSet() ?: emptySet()) }
+  var diasCreditoText by remember {
+    mutableStateOf(if ((initial?.diasCredito ?: 0) > 0) initial!!.diasCredito.toString() else "")
+  }
+  var showCommercialSection by remember { mutableStateOf(initial?.tieneCondicionesComerciales() == true) }
   var showError by remember { mutableStateOf(false) }
+
+  val creditPresets = listOf(0, 7, 15, 30)
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(if (initial == null) "Nuevo proveedor" else "Editar proveedor") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         OutlinedTextField(
           value = nombre,
           onValueChange = {
@@ -87,11 +112,110 @@ fun ProveedorFormDialog(
           value = notas,
           onValueChange = { notas = it },
           label = { Text("Notas (opcional)") },
-          placeholder = { Text("Días de entrega, pedido mínimo, etc.") },
-          maxLines = 3,
+          placeholder = { Text("Contacto, vendedor, condiciones extra...") },
+          maxLines = 2,
           keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
           modifier = Modifier.fillMaxWidth(),
         )
+
+        HorizontalDivider()
+        TextButton(
+          onClick = { showCommercialSection = !showCommercialSection },
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = "Condiciones comerciales (mínimo, días, crédito)",
+              style = MaterialTheme.typography.labelLarge,
+            )
+            Icon(
+              imageVector = if (showCommercialSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+
+        if (showCommercialSection) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedTextField(
+              value = pedidoMinUsdText,
+              onValueChange = { pedidoMinUsdText = it },
+              label = { Text("Mín. USD") },
+              placeholder = { Text("50") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+              modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+              value = pedidoMinBultosText,
+              onValueChange = { pedidoMinBultosText = it.filter { ch -> ch.isDigit() }.take(4) },
+              label = { Text("Mín. bultos") },
+              placeholder = { Text("5") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+              modifier = Modifier.weight(1f),
+            )
+          }
+
+          Text("Días para hacer pedido", style = MaterialTheme.typography.labelMedium)
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Proveedor.DAY_SHORT_LABELS.forEach { (day, label) ->
+              val selected = day in diasPedido
+              FilterChip(
+                selected = selected,
+                onClick = {
+                  diasPedido = if (selected) diasPedido - day else diasPedido + day
+                },
+                label = { Text(label) },
+              )
+            }
+          }
+
+          Text("Días de despacho / entrega", style = MaterialTheme.typography.labelMedium)
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Proveedor.DAY_SHORT_LABELS.forEach { (day, label) ->
+              val selected = day in diasDespacho
+              FilterChip(
+                selected = selected,
+                onClick = {
+                  diasDespacho = if (selected) diasDespacho - day else diasDespacho + day
+                },
+                label = { Text(label) },
+              )
+            }
+          }
+
+          Text("Plazo de crédito del proveedor", style = MaterialTheme.typography.labelMedium)
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            creditPresets.forEach { preset ->
+              val currentVal = diasCreditoText.trim().toIntOrNull() ?: 0
+              FilterChip(
+                selected = currentVal == preset,
+                onClick = {
+                  diasCreditoText = if (preset == 0) "" else preset.toString()
+                },
+                label = { Text(if (preset == 0) "Contado" else "${preset}d") },
+              )
+            }
+          }
+          OutlinedTextField(
+            value = diasCreditoText,
+            onValueChange = { diasCreditoText = it.filter { ch -> ch.isDigit() }.take(3) },
+            label = { Text("Días de crédito (0 = contado)") },
+            placeholder = { Text("Ej. 15") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
       }
     },
     confirmButton = {
@@ -100,11 +224,19 @@ fun ProveedorFormDialog(
           if (nombre.isBlank()) {
             showError = true
           } else {
+            val minUsd = PriceParser.parse(pedidoMinUsdText)?.takeIf { it > 0.0 }
+            val minBultos = pedidoMinBultosText.trim().toIntOrNull()?.takeIf { it > 0 }
+            val creditDays = (diasCreditoText.trim().toIntOrNull() ?: 0).coerceIn(0, 365)
             onSave(
               (initial ?: Proveedor(nombre = nombre)).copy(
                 nombre = nombre.trim(),
                 telefonoWhatsApp = telefono.trim(),
                 notas = notas.trim(),
+                pedidoMinimoUsd = minUsd,
+                pedidoMinimoBultos = minBultos,
+                diasPedido = Proveedor.formatDaysCsv(diasPedido),
+                diasDespacho = Proveedor.formatDaysCsv(diasDespacho),
+                diasCredito = creditDays,
               )
             )
           }

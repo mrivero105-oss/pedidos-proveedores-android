@@ -22,8 +22,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Save
@@ -41,6 +43,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +72,8 @@ import com.pedidos.proveedores.ui.OrderDraftState
 import com.pedidos.proveedores.ui.components.ManualOrderItemDialog
 import com.pedidos.proveedores.ui.components.ProductThumbnail
 import com.pedidos.proveedores.ui.components.QuantityInputDialog
+import com.pedidos.proveedores.ui.theme.HealthyStockGreen
+import com.pedidos.proveedores.ui.theme.LowStockAmber
 import com.pedidos.proveedores.ui.theme.WhatsAppGreen
 
 @Composable
@@ -92,6 +98,8 @@ fun NuevoPedidoScreen(
   onOpenWhatsAppPreview: () -> Unit,
   onGoToProveedores: () -> Unit,
   onPrefillLowStock: () -> Unit = {},
+  onPrefillHabitual: () -> Unit = {},
+  onSearchProductsFts: suspend (query: String, proveedorId: Long) -> List<Producto> = { _, _ -> emptyList() },
   modifier: Modifier = Modifier,
 ) {
   var searchQuery by remember { mutableStateOf("") }
@@ -151,15 +159,39 @@ fun NuevoPedidoScreen(
     provProducts.count { it.stockPos != null && it.stockPos <= lowStockThreshold }
   }
 
-  val filteredProducts = remember(provProducts, searchQuery, onlySelected, onlyLowStock, lowStockThreshold, draft.quantitiesByProductId) {
+  var ftsIds by remember { mutableStateOf<Set<Long>?>(null) }
+
+  LaunchedEffect(searchQuery, selectedProv.id, provProducts) {
+    val q = searchQuery.trim()
+    if (q.length < 2) {
+      ftsIds = null
+    } else {
+      val hits = onSearchProductsFts(q, selectedProv.id)
+      ftsIds = hits.map { it.id }.toSet()
+    }
+  }
+
+  val filteredProducts = remember(
+    provProducts,
+    searchQuery,
+    ftsIds,
+    onlySelected,
+    onlyLowStock,
+    lowStockThreshold,
+    draft.quantitiesByProductId,
+  ) {
+    val q = searchQuery.trim()
+    val ftsSet = ftsIds
     provProducts.filter { prod ->
       val matchesFilter = !onlySelected || (draft.quantitiesByProductId[prod.id] ?: 0.0) > 0.0
       val matchesLowStock = !onlyLowStock || (prod.stockPos != null && prod.stockPos <= lowStockThreshold)
-      val matchesQuery = searchQuery.isBlank() || run {
-        val q = searchQuery.trim().lowercase()
-        prod.nombre.lowercase().contains(q) ||
-          prod.codigo.lowercase().contains(q) ||
-          prod.categoria.lowercase().contains(q)
+      val matchesQuery = q.isEmpty() || if (ftsSet != null && ftsSet.isNotEmpty()) {
+        prod.id in ftsSet
+      } else {
+        val low = q.lowercase()
+        prod.nombre.lowercase().contains(low) ||
+          prod.codigo.lowercase().contains(low) ||
+          prod.categoria.lowercase().contains(low)
       }
       matchesFilter && matchesLowStock && matchesQuery
     }
@@ -280,6 +312,96 @@ fun NuevoPedidoScreen(
                 Icon(Icons.Rounded.WarningAmber, contentDescription = null, modifier = Modifier.size(15.dp))
               },
               label = { Text("Prellenar ($lowStockCount)") },
+            )
+          }
+        }
+        item {
+          FilterChip(
+            selected = false,
+            onClick = {
+              onPrefillHabitual()
+              onlySelected = true
+            },
+            leadingIcon = {
+              Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(15.dp))
+            },
+            label = { Text("Habitual") },
+          )
+        }
+      }
+
+      // Barra de progreso hacia pedido mínimo del proveedor (USD y/o bultos)
+      val minUsd = selectedProv.pedidoMinimoUsd
+      val minBultos = selectedProv.pedidoMinimoBultos
+      if (minUsd != null || minBultos != null) {
+        val currentUsd = currentPedidoPreview?.totalEstimado ?: 0.0
+        val currentBultos = currentPedidoPreview?.totalCantidad ?: 0.0
+        val usdRatio = if (minUsd != null && minUsd > 0.0) (currentUsd / minUsd).toFloat().coerceIn(0f, 1f) else 1f
+        val bultosRatio = if (minBultos != null && minBultos > 0.0) (currentBultos / minBultos).toFloat().coerceIn(0f, 1f) else 1f
+        val progress = minOf(usdRatio, bultosRatio)
+        val reached = (minUsd == null || currentUsd >= minUsd) && (minBultos == null || currentBultos >= minBultos)
+        val barColor = if (reached) HealthyStockGreen else LowStockAmber
+
+        Spacer(Modifier.height(4.dp))
+        Surface(
+          color = barColor.copy(alpha = 0.10f),
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, barColor.copy(alpha = 0.30f)),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                  imageVector = if (reached) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                  contentDescription = null,
+                  tint = barColor,
+                  modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(5.dp))
+                val statusText = if (reached) {
+                  "Pedido mínimo alcanzado"
+                } else {
+                  buildList {
+                    if (minUsd != null && currentUsd < minUsd) {
+                      add("Faltan ${PriceParser.formatCurrency(minUsd - currentUsd)}")
+                    }
+                    if (minBultos != null && currentBultos < minBultos) {
+                      add("Faltan ${PriceParser.formatQuantity(minBultos - currentBultos)} bultos")
+                    }
+                  }.joinToString(" · ")
+                }
+                Text(
+                  text = statusText,
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = barColor,
+                )
+              }
+              val goalText = buildList {
+                if (minUsd != null) add("${PriceParser.formatCurrency(currentUsd)} / ${PriceParser.formatCurrency(minUsd)}")
+                if (minBultos != null) add("${PriceParser.formatQuantity(currentBultos)} / $minBultos b.")
+              }.joinToString(" · ")
+              Text(
+                text = goalText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            LinearProgressIndicator(
+              progress = { progress },
+              color = barColor,
+              trackColor = barColor.copy(alpha = 0.20f),
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp),
             )
           }
         }

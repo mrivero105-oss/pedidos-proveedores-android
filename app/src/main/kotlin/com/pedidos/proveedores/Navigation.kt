@@ -48,6 +48,7 @@ import com.pedidos.proveedores.ui.AppViewModel
 import com.pedidos.proveedores.ui.OtaUiState
 import com.pedidos.proveedores.ui.components.AiSettingsDialog
 import com.pedidos.proveedores.ui.components.BackupRestoreDialog
+import com.pedidos.proveedores.ui.components.BusinessProfileDialog
 import com.pedidos.proveedores.ui.components.OtaUpdateDialog
 import com.pedidos.proveedores.ui.components.SharedProviderPickerDialog
 import com.pedidos.proveedores.ui.components.WhatsAppPreviewDialog
@@ -102,6 +103,7 @@ fun MainNavigation(
   val batchImageSearch by viewModel.batchImageSearch.collectAsState()
   val backupRunning by viewModel.backupRunning.collectAsState()
   val backupStatusMessage by viewModel.backupStatusMessage.collectAsState()
+  val businessProfile by viewModel.businessProfile.collectAsState()
 
   val pricingSummary = remember(
     proveedores,
@@ -126,6 +128,8 @@ fun MainNavigation(
   var showAiSettingsDialog by remember { mutableStateOf(false) }
   var showOtaDialog by remember { mutableStateOf(false) }
   var showBackupDialog by remember { mutableStateOf(false) }
+  var showBusinessProfileDialog by remember { mutableStateOf(false) }
+  var openPendingPaymentsTrigger by remember { mutableIntStateOf(0) }
 
   fun currencySymbolForPedido(pedido: Pedido): String {
     val catsById = catalogos.associateBy { it.id }
@@ -229,6 +233,11 @@ fun MainNavigation(
                     showBackupDialog = true
                   },
                   onOpenIsaacPos = { backStack.add(IsaacPosSyncRoute) },
+                  onOpenPendingPayments = {
+                    openPendingPaymentsTrigger++
+                    selectedTab = TAB_HISTORIAL
+                  },
+                  onSearchProductsFts = { q -> viewModel.searchProductsFts(query = q, proveedorId = null, limit = 20) },
                   onSaveProveedor = { prov ->
                     viewModel.saveProveedor(prov) { newId ->
                       if (prov.id == 0L) {
@@ -305,12 +314,16 @@ fun MainNavigation(
                     },
                     onGoToProveedores = { selectedTab = TAB_PROVEEDORES },
                     onPrefillLowStock = { viewModel.prefillLowStockForCurrentProveedor() },
+                    onPrefillHabitual = { viewModel.prefillHabitualOrderForCurrentProveedor() },
+                    onSearchProductsFts = { q, provId -> viewModel.searchProductsFts(query = q, proveedorId = provId, limit = 120) },
                     modifier = Modifier.padding(homePadding),
                   )
                 }
 
                 TAB_HISTORIAL -> HistorialPedidosScreen(
                   pedidos = pedidos,
+                  openPendingPaymentsTrigger = openPendingPaymentsTrigger,
+                  onOpenBusinessProfile = { showBusinessProfileDialog = true },
                   onOpenPedido = { id -> backStack.add(PedidoDetalleRoute(id)) },
                   modifier = Modifier.padding(homePadding),
                 )
@@ -363,6 +376,7 @@ fun MainNavigation(
               onClearImageForProduct = { prod -> viewModel.clearImageFromSavedProduct(prod) },
               onAutoFetchMissingImages = { viewModel.autoFetchMissingImagesForProveedor(route.proveedorId) },
               onCancelBatchImageSearch = { viewModel.cancelBatchImageSearch() },
+              onSearchProductsFts = { q -> viewModel.searchProductsFts(query = q, proveedorId = route.proveedorId, limit = 120) },
               onStartOrder = {
                 viewModel.startOrderForProveedor(route.proveedorId)
                 selectedTab = TAB_NUEVO_PEDIDO
@@ -492,8 +506,20 @@ fun MainNavigation(
             val pedido = pedidos.firstOrNull { it.id == route.pedidoId }
             PedidoDetalleScreen(
               pedido = pedido,
+              businessProfileConfigured = businessProfile.isConfigured,
               onBack = { backStack.removeLastOrNull() },
               onUpdateEstado = { estado -> viewModel.updatePedidoEstado(route.pedidoId, estado) },
+              onUpdatePago = { estadoPago, montoPagado, fechaVenc ->
+                viewModel.updatePedidoPago(route.pedidoId, estadoPago, montoPagado, fechaVenc)
+              },
+              onOpenBusinessProfile = { showBusinessProfileDialog = true },
+              onSharePurchaseOrderPdf = { p ->
+                viewModel.exportAndSharePurchaseOrderPdf(
+                  context = context,
+                  pedido = p,
+                  currencySymbol = currencySymbolForPedido(p),
+                )
+              },
               onOpenWhatsAppPreview = { p -> whatsAppDialogPedido = p to false },
               onCopyOrderText = { p ->
                 val text = WhatsAppOrderFormatter.format(p, p.incluirPrecios, currencySymbolForPedido(p))
@@ -558,6 +584,17 @@ fun MainNavigation(
       onExportBackup = { uri -> viewModel.exportFullBackup(uri) },
       onRestoreBackup = { uri -> viewModel.restoreFullBackup(uri) },
       onDismiss = { showBackupDialog = false },
+    )
+  }
+
+  if (showBusinessProfileDialog) {
+    BusinessProfileDialog(
+      initial = businessProfile,
+      onSave = { nombre, rif, dir, tel ->
+        viewModel.saveBusinessProfile(nombre, rif, dir, tel)
+        showBusinessProfileDialog = false
+      },
+      onDismiss = { showBusinessProfileDialog = false },
     )
   }
 

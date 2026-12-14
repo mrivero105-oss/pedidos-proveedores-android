@@ -1,5 +1,6 @@
 package com.pedidos.proveedores.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -9,6 +10,8 @@ import com.pedidos.proveedores.BuildConfig
 import com.pedidos.proveedores.data.local.AiSettings
 import com.pedidos.proveedores.data.local.AiSettingsStore
 import com.pedidos.proveedores.data.local.AppBackupManager
+import com.pedidos.proveedores.data.local.BusinessProfile
+import com.pedidos.proveedores.data.local.BusinessProfileStore
 import com.pedidos.proveedores.data.local.IsaacPosSettings
 import com.pedidos.proveedores.data.local.IsaacPosSettingsStore
 import com.pedidos.proveedores.data.local.OtaSettings
@@ -27,6 +30,7 @@ import com.pedidos.proveedores.domain.reconcile.CatalogReconciliationLink
 import com.pedidos.proveedores.domain.model.CatalogImportSaveResult
 import com.pedidos.proveedores.domain.model.CatalogoArchivo
 import com.pedidos.proveedores.domain.model.CatalogoFormato
+import com.pedidos.proveedores.domain.model.EstadoPagoPedido
 import com.pedidos.proveedores.domain.model.HistorialPrecio
 import com.pedidos.proveedores.domain.model.IsaacPosProducto
 import com.pedidos.proveedores.domain.model.ModoImportacionCatalogo
@@ -46,6 +50,7 @@ import com.pedidos.proveedores.domain.ota.OtaReleaseInfo
 import com.pedidos.proveedores.domain.ota.OtaUpdater
 import com.pedidos.proveedores.domain.parser.CatalogImporter
 import com.pedidos.proveedores.domain.parser.GeminiCatalogExtractor
+import com.pedidos.proveedores.domain.pdf.PurchaseOrderPdfGenerator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -163,6 +168,7 @@ class AppViewModel(
   private val isaacPosClient: IsaacPosClient,
   private val pricingSettingsStore: PricingSettingsStore,
   private val bcvRateClient: BcvRateClient,
+  private val businessProfileStore: BusinessProfileStore,
 ) : ViewModel() {
 
   val proveedoresResumen: StateFlow<List<ProveedorResumen>> = repository.proveedoresResumen
@@ -175,6 +181,7 @@ class AppViewModel(
   val otaSettings: StateFlow<OtaSettings> = otaSettingsStore.settings
   val isaacPosSettings: StateFlow<IsaacPosSettings> = isaacPosSettingsStore.settings
   val pricingSettings: StateFlow<PricingSettings> = pricingSettingsStore.settings
+  val businessProfile: StateFlow<BusinessProfile> = businessProfileStore.profile
 
   private val _bcvRefreshing = MutableStateFlow(false)
   val bcvRefreshing: StateFlow<Boolean> = _bcvRefreshing.asStateFlow()
@@ -1393,6 +1400,64 @@ class AppViewModel(
     updateOrderDraft { it.copy(incluirPrecios = incluir) }
   }
 
+  fun saveBusinessProfile(
+    nombreNegocio: String,
+    rif: String,
+    direccion: String,
+    telefono: String,
+  ) {
+    businessProfileStore.save(nombreNegocio, rif, direccion, telefono)
+    showMessage("Datos de tu negocio guardados para las Órdenes de Compra")
+  }
+
+  suspend fun searchProductsFts(
+    query: String,
+    proveedorId: Long? = null,
+    limit: Int = 80,
+  ): List<Producto> {
+    return repository.searchProductsFts(query = query, proveedorId = proveedorId, limit = limit)
+  }
+
+  fun prefillHabitualOrderForCurrentProveedor() {
+    val draft = _orderDraft.value
+    val provId = draft.proveedorId ?: proveedoresResumen.value.firstOrNull()?.proveedor?.id ?: return
+    viewModelScope.launch {
+      val suggestions = repository.getHabitualReorderSuggestions(provId, limit = 40)
+      if (suggestions.isEmpty()) {
+        showMessage("Aún no hay pedidos enviados o recibidos de este proveedor para calcular su pedido habitual")
+        return@launch
+      }
+      val validProdIds = productos.value.asSequence()
+        .filter { it.proveedorId == provId }
+        .map { it.id }
+        .toSet()
+      val applicable = suggestions.filter { it.productoId in validProdIds && it.cantidadSugerida > 0.0 }
+      if (applicable.isEmpty()) {
+        showMessage("Los productos de pedidos anteriores ya no están en el catálogo actual de este proveedor")
+        return@launch
+      }
+      var addedCount = 0
+      updateOrderDraft { current ->
+        val updatedMap = current.quantitiesByProductId.toMutableMap()
+        for (sug in applicable) {
+          if ((updatedMap[sug.productoId] ?: 0.0) <= 0.0) {
+            updatedMap[sug.productoId] = sug.cantidadSugerida
+            addedCount++
+          }
+        }
+        current.copy(
+          proveedorId = provId,
+          quantitiesByProductId = updatedMap,
+        )
+      }
+      if (addedCount > 0) {
+        showMessage("$addedCount producto(s) habituales precargados según tu historial SQLite")
+      } else {
+        showMessage("Los productos habituales ya estaban en este pedido")
+      }
+    }
+  }
+
   fun prefillLowStockForCurrentProveedor() {
     val draft = _orderDraft.value
     val provId = draft.proveedorId ?: proveedoresResumen.value.firstOrNull()?.proveedor?.id ?: return
@@ -1479,7 +1544,7 @@ class AppViewModel(
     }
     viewModelScope.launch {
       val savedId = repository.savePedido(pedido)
-      val savedPedido = pedido.copy(id = savedId)
+      val savedPedido = pedidos.value.firstOrNull { it.id == savedId } ?: pedido.copy(id = savedId)
       replaceOrderDraft(OrderDraftState(proveedorId = pedido.proveedorId))
       showMessage(
         when (estado) {
@@ -1530,6 +1595,52 @@ class AppViewModel(
     }
   }
 
+  fun updatePedidoPago(
+    pedidoId: Long,
+    estadoPago: EstadoPagoPedido,
+    montoPagado: Double,
+    fechaVencimiento: Long?,
+  ) {
+    viewModelScope.launch {
+      repository.updatePedidoPago(
+        pedidoId = pedidoId,
+        estadoPago = estadoPago,
+        montoPagado = montoPagado,
+        fechaVencimiento = fechaVencimiento,
+      )
+      showMessage("Pago actualizado: ${estadoPago.etiqueta}")
+    }
+  }
+
+  fun exportAndSharePurchaseOrderPdf(
+    context: Context,
+    pedido: Pedido,
+    currencySymbol: String,
+  ) {
+    viewModelScope.launch {
+      runCatching {
+        val proveedor = proveedoresResumen.value
+          .firstOrNull { it.proveedor.id == pedido.proveedorId }
+          ?.proveedor
+        val file = PurchaseOrderPdfGenerator.generatePdf(
+          context = context,
+          pedido = pedido,
+          proveedor = proveedor,
+          businessProfile = businessProfileStore.profile.value,
+          currencySymbol = currencySymbol,
+          bcvRateBs = pricingSettingsStore.settings.value.tasaBsPorUsd,
+        )
+        val ocLabel = pedido.numeroOc.ifBlank { "OC-${pedido.id}" }
+        val opened = PurchaseOrderPdfGenerator.sharePdf(context, file, ocLabel)
+        if (!opened) {
+          showMessage("No se encontró una app para compartir el PDF")
+        }
+      }.onFailure { err ->
+        showMessage("No se pudo generar el PDF: ${err.localizedMessage ?: "error"}")
+      }
+    }
+  }
+
   fun deletePedido(pedidoId: Long, onDeleted: () -> Unit = {}) {
     viewModelScope.launch {
       repository.deletePedido(pedidoId)
@@ -1555,6 +1666,7 @@ class AppViewModel(
       isaacPosClient: IsaacPosClient,
       pricingSettingsStore: PricingSettingsStore,
       bcvRateClient: BcvRateClient,
+      businessProfileStore: BusinessProfileStore,
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -1572,6 +1684,7 @@ class AppViewModel(
             isaacPosClient = isaacPosClient,
             pricingSettingsStore = pricingSettingsStore,
             bcvRateClient = bcvRateClient,
+            businessProfileStore = businessProfileStore,
           ) as T
         }
       }

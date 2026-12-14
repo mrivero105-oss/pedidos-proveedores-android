@@ -58,13 +58,64 @@ enum class PedidoEstado(val etiqueta: String) {
   }
 }
 
+enum class EstadoPagoPedido(val etiqueta: String) {
+  PENDIENTE("Pendiente"),
+  ABONADO("Abonado"),
+  PAGADO("Pagado");
+
+  companion object {
+    fun fromDb(value: String?): EstadoPagoPedido =
+      entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: PENDIENTE
+  }
+}
+
 data class Proveedor(
   val id: Long = 0L,
   val nombre: String,
   val telefonoWhatsApp: String = "",
   val notas: String = "",
   val creadoEn: Long = System.currentTimeMillis(),
-)
+  val pedidoMinimoUsd: Double? = null,
+  val pedidoMinimoBultos: Int? = null,
+  val diasPedido: String = "",
+  val diasDespacho: String = "",
+  val diasCredito: Int = 0,
+) {
+  fun diasPedidoSet(): Set<Int> = parseDaysCsv(diasPedido)
+  fun diasDespachoSet(): Set<Int> = parseDaysCsv(diasDespacho)
+  fun tocaPedirEnDia(dayOfWeek1to7: Int): Boolean = dayOfWeek1to7 in diasPedidoSet()
+  fun tieneCondicionesComerciales(): Boolean =
+    (pedidoMinimoUsd != null && pedidoMinimoUsd > 0.0) ||
+      (pedidoMinimoBultos != null && pedidoMinimoBultos > 0) ||
+      diasPedido.isNotBlank() ||
+      diasDespacho.isNotBlank() ||
+      diasCredito > 0
+
+  companion object {
+    val DAY_SHORT_LABELS = listOf(
+      1 to "Lun",
+      2 to "Mar",
+      3 to "Mié",
+      4 to "Jue",
+      5 to "Vie",
+      6 to "Sáb",
+      7 to "Dom",
+    )
+
+    fun parseDaysCsv(csv: String): Set<Int> =
+      csv.split(',').mapNotNull { it.trim().toIntOrNull()?.takeIf { d -> d in 1..7 } }.toSet()
+
+    fun formatDaysCsv(days: Set<Int>): String =
+      days.filter { it in 1..7 }.sorted().joinToString(",")
+
+    fun formatDaysReadable(csv: String): String {
+      val set = parseDaysCsv(csv)
+      if (set.isEmpty()) return ""
+      val map = DAY_SHORT_LABELS.toMap()
+      return set.sorted().mapNotNull { map[it] }.joinToString(", ")
+    }
+  }
+}
 
 data class ProveedorResumen(
   val proveedor: Proveedor,
@@ -72,6 +123,20 @@ data class ProveedorResumen(
   val cantidadCatalogos: Int,
   val ultimoCatalogoEn: Long?,
   val productosBajoStock: Int = 0,
+  val pedidosPendientesPago: Int = 0,
+  val montoPendientePago: Double = 0.0,
+  val tienePagosVencidos: Boolean = false,
+)
+
+data class HabitualOrderSuggestion(
+  val productoId: Long,
+  val nombre: String,
+  val unidad: String,
+  val vecesPedido: Int,
+  val cantidadPromedio: Double,
+  val ultimaCantidad: Double,
+  val stockActualPos: Double?,
+  val cantidadSugerida: Double,
 )
 
 data class CatalogoArchivo(
@@ -189,6 +254,10 @@ data class Pedido(
   val incluirPrecios: Boolean = false,
   val creadoEn: Long = System.currentTimeMillis(),
   val enviadoEn: Long? = null,
+  val numeroOc: String = "",
+  val estadoPago: EstadoPagoPedido = EstadoPagoPedido.PENDIENTE,
+  val montoPagado: Double = 0.0,
+  val fechaVencimiento: Long? = null,
   val items: List<PedidoItem> = emptyList(),
 ) {
   val totalCantidad: Double
@@ -199,4 +268,17 @@ data class Pedido(
       val conPrecio = items.mapNotNull { it.subtotal }
       return if (conPrecio.isEmpty()) null else conPrecio.sum()
     }
+
+  val saldoPendiente: Double
+    get() {
+      if (estadoPago == EstadoPagoPedido.PAGADO) return 0.0
+      val total = totalEstimado ?: return 0.0
+      return (total - montoPagado).coerceAtLeast(0.0)
+    }
+
+  fun estaVencido(nowMillis: Long = System.currentTimeMillis()): Boolean {
+    if (estado == PedidoEstado.BORRADOR || estadoPago == EstadoPagoPedido.PAGADO) return false
+    val due = fechaVencimiento ?: return false
+    return due < nowMillis
+  }
 }

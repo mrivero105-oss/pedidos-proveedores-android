@@ -3,6 +3,7 @@ package com.pedidos.proveedores
 import android.app.Application
 import com.pedidos.proveedores.data.local.AiSettingsStore
 import com.pedidos.proveedores.data.local.AppBackupManager
+import com.pedidos.proveedores.data.local.BusinessProfileStore
 import com.pedidos.proveedores.data.local.IsaacPosSettingsStore
 import com.pedidos.proveedores.data.local.OtaSettingsStore
 import com.pedidos.proveedores.data.local.PedidosDbHelper
@@ -33,6 +34,7 @@ class AppContainer(app: Application) {
   val pricingSettingsStore: PricingSettingsStore = PricingSettingsStore(app)
   val bcvRateClient: BcvRateClient = BcvRateClient()
   val themeSettingsStore: ThemeSettingsStore = ThemeSettingsStore(app)
+  val businessProfileStore: BusinessProfileStore = BusinessProfileStore(app)
 }
 
 class PedidosApp : Application() {

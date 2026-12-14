@@ -15,6 +15,19 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
     super.onConfigure(db)
     db.setForeignKeyConstraintsEnabled(true)
     db.enableWriteAheadLogging()
+    // Ajustes SQLite de alto rendimiento seguros con WAL (API 26–36)
+    runCatching { db.rawQuery("PRAGMA synchronous = NORMAL", null).use { it.moveToFirst() } }
+    runCatching { db.rawQuery("PRAGMA temp_store = MEMORY", null).use { it.moveToFirst() } }
+    runCatching { db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() } }
+    runCatching { db.rawQuery("PRAGMA cache_size = -4000", null).use { it.moveToFirst() } }
+  }
+
+  override fun onOpen(db: SQLiteDatabase) {
+    super.onOpen(db)
+    if (!db.isReadOnly) {
+      // Actualiza estadísticas del optimizador de consultas sin bloquear
+      runCatching { db.rawQuery("PRAGMA optimize", null).use { it.moveToFirst() } }
+    }
   }
 
   override fun onCreate(db: SQLiteDatabase) {
@@ -25,7 +38,12 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
         nombre TEXT NOT NULL,
         telefono_whatsapp TEXT NOT NULL DEFAULT '',
         notas TEXT NOT NULL DEFAULT '',
-        creado_en INTEGER NOT NULL
+        creado_en INTEGER NOT NULL,
+        pedido_minimo_usd REAL,
+        pedido_minimo_bultos INTEGER,
+        dias_pedido TEXT NOT NULL DEFAULT '',
+        dias_despacho TEXT NOT NULL DEFAULT '',
+        dias_credito INTEGER NOT NULL DEFAULT 0
       )
       """.trimIndent()
     )
@@ -85,6 +103,10 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
         incluir_precios INTEGER NOT NULL DEFAULT 1,
         creado_en INTEGER NOT NULL,
         enviado_en INTEGER,
+        numero_oc TEXT NOT NULL DEFAULT '',
+        estado_pago TEXT NOT NULL DEFAULT 'PENDIENTE',
+        monto_pagado REAL NOT NULL DEFAULT 0.0,
+        fecha_vencimiento INTEGER,
         FOREIGN KEY (proveedor_id) REFERENCES proveedores(id) ON DELETE CASCADE
       )
       """.trimIndent()
@@ -100,7 +122,7 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
         nombre TEXT NOT NULL,
         unidad TEXT NOT NULL DEFAULT 'u',
         precio_unitario REAL,
-        cantidad REAL NOT NULL,
+        cantidad REAL NOT NULL CHECK (cantidad > 0),
         FOREIGN KEY (pedido_id) REFERENCES pedidos(id) ON DELETE CASCADE,
         FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL
       )
@@ -110,12 +132,8 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
     createIsaacPosCacheTable(db)
     createPriceHistoryTable(db)
     createOrderDraftTable(db)
-
-    db.execSQL("CREATE INDEX idx_catalogos_proveedor ON catalogos(proveedor_id)")
-    db.execSQL("CREATE INDEX idx_productos_proveedor ON productos(proveedor_id)")
-    db.execSQL("CREATE INDEX idx_productos_isaac_pos_id ON productos(isaac_pos_id)")
-    db.execSQL("CREATE INDEX idx_pedidos_proveedor ON pedidos(proveedor_id)")
-    db.execSQL("CREATE INDEX idx_pedido_items_pedido ON pedido_items(pedido_id)")
+    createCoreIndexes(db)
+    createV6PerformanceObjects(db, rebuildFts = false)
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -142,6 +160,189 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
     if (oldVersion < 5) {
       createOrderDraftTable(db)
     }
+    if (oldVersion < 6) {
+      // Condiciones comerciales por proveedor
+      db.execSQL("ALTER TABLE proveedores ADD COLUMN pedido_minimo_usd REAL")
+      db.execSQL("ALTER TABLE proveedores ADD COLUMN pedido_minimo_bultos INTEGER")
+      db.execSQL("ALTER TABLE proveedores ADD COLUMN dias_pedido TEXT NOT NULL DEFAULT ''")
+      db.execSQL("ALTER TABLE proveedores ADD COLUMN dias_despacho TEXT NOT NULL DEFAULT ''")
+      db.execSQL("ALTER TABLE proveedores ADD COLUMN dias_credito INTEGER NOT NULL DEFAULT 0")
+
+      // Numeración de Orden de Compra y Cuentas por Pagar a proveedores
+      db.execSQL("ALTER TABLE pedidos ADD COLUMN numero_oc TEXT NOT NULL DEFAULT ''")
+      db.execSQL("ALTER TABLE pedidos ADD COLUMN estado_pago TEXT NOT NULL DEFAULT 'PENDIENTE'")
+      db.execSQL("ALTER TABLE pedidos ADD COLUMN monto_pagado REAL NOT NULL DEFAULT 0.0")
+      db.execSQL("ALTER TABLE pedidos ADD COLUMN fecha_vencimiento INTEGER")
+
+      // SQLite Pro: FTS4 unicode61 + Triggers + Vistas SQL + Índices compuestos y parciales
+      createCoreIndexes(db)
+      createV6PerformanceObjects(db, rebuildFts = true)
+    }
+  }
+
+  private fun createCoreIndexes(db: SQLiteDatabase) {
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_catalogos_proveedor ON catalogos(proveedor_id)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_productos_proveedor ON productos(proveedor_id)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_productos_isaac_pos_id ON productos(isaac_pos_id)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_pedidos_proveedor ON pedidos(proveedor_id)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_pedido_items_pedido ON pedido_items(pedido_id)")
+  }
+
+  private fun createV6PerformanceObjects(db: SQLiteDatabase, rebuildFts: Boolean) {
+    // 1. Índices compuestos y parciales (cero full-table-scans en búsquedas, filtros y joins)
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_productos_catalogo ON productos(catalogo_id) WHERE catalogo_id IS NOT NULL")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_productos_prov_nombre ON productos(proveedor_id, nombre COLLATE NOCASE)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_productos_codigo_nonempty ON productos(codigo) WHERE codigo != ''")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_productos_stock_pos ON productos(proveedor_id, stock_pos) WHERE stock_pos IS NOT NULL")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_pedidos_estado_venc ON pedidos(estado_pago, fecha_vencimiento) WHERE estado != 'BORRADOR'")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_pedido_items_prod ON pedido_items(producto_id, pedido_id) WHERE producto_id IS NOT NULL")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_hist_precios_prod_fecha ON historial_precios(producto_id, registrado_en DESC, id DESC)")
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_isaac_cache_barcode ON isaac_pos_cache(codigo_barra) WHERE codigo_barra != ''")
+
+    // 2. Motor de búsqueda Full-Text FTS4 con tokenize=unicode61 (elimina acentos nativamente, 100% API 26–36)
+    db.execSQL(
+      """
+      CREATE VIRTUAL TABLE IF NOT EXISTS productos_fts USING fts4(
+        content="productos",
+        nombre,
+        codigo,
+        unidad,
+        categoria,
+        tokenize=unicode61
+      )
+      """.trimIndent()
+    )
+
+    // 3. Triggers automáticos para mantener productos_fts sincronizado al 100% sin intervención manual
+    db.execSQL("DROP TRIGGER IF EXISTS trg_productos_fts_ai")
+    db.execSQL(
+      """
+      CREATE TRIGGER trg_productos_fts_ai AFTER INSERT ON productos BEGIN
+        INSERT INTO productos_fts(docid, nombre, codigo, unidad, categoria)
+        VALUES (new.id, new.nombre, new.codigo, new.unidad, new.categoria);
+      END
+      """.trimIndent()
+    )
+    db.execSQL("DROP TRIGGER IF EXISTS trg_productos_fts_ad")
+    db.execSQL(
+      """
+      CREATE TRIGGER trg_productos_fts_ad BEFORE DELETE ON productos BEGIN
+        DELETE FROM productos_fts WHERE docid = old.id;
+      END
+      """.trimIndent()
+    )
+    db.execSQL("DROP TRIGGER IF EXISTS trg_productos_fts_au")
+    db.execSQL(
+      """
+      CREATE TRIGGER trg_productos_fts_au BEFORE UPDATE ON productos BEGIN
+        DELETE FROM productos_fts WHERE docid = old.id;
+      END
+      """.trimIndent()
+    )
+    db.execSQL("DROP TRIGGER IF EXISTS trg_productos_fts_au_after")
+    db.execSQL(
+      """
+      CREATE TRIGGER trg_productos_fts_au_after AFTER UPDATE ON productos BEGIN
+        INSERT INTO productos_fts(docid, nombre, codigo, unidad, categoria)
+        VALUES (new.id, new.nombre, new.codigo, new.unidad, new.categoria);
+      END
+      """.trimIndent()
+    )
+
+    if (rebuildFts) {
+      db.execSQL("INSERT INTO productos_fts(productos_fts) VALUES('rebuild')")
+    }
+
+    // 4. Vistas SQL nativas (cálculos agregados en motor C de SQLite)
+    db.execSQL("DROP VIEW IF EXISTS v_proveedores_resumen")
+    db.execSQL(
+      """
+      CREATE VIEW v_proveedores_resumen AS
+      SELECT
+        p.id,
+        p.nombre,
+        p.telefono_whatsapp,
+        p.notas,
+        p.creado_en,
+        p.pedido_minimo_usd,
+        p.pedido_minimo_bultos,
+        p.dias_pedido,
+        p.dias_despacho,
+        p.dias_credito,
+        COALESCE((SELECT COUNT(*) FROM productos pr WHERE pr.proveedor_id = p.id), 0) AS cantidad_productos,
+        COALESCE((SELECT COUNT(*) FROM catalogos c WHERE c.proveedor_id = p.id), 0) AS cantidad_catalogos,
+        (SELECT MAX(c.importado_en) FROM catalogos c WHERE c.proveedor_id = p.id) AS ultimo_catalogo_en,
+        COALESCE((
+          SELECT COUNT(*)
+          FROM pedidos ped
+          WHERE ped.proveedor_id = p.id
+            AND ped.estado IN ('ENVIADO', 'RECIBIDO')
+            AND ped.estado_pago != 'PAGADO'
+        ), 0) AS pedidos_pendientes_pago,
+        COALESCE((
+          SELECT SUM(
+            MAX(0.0, COALESCE((SELECT SUM(COALESCE(pi.precio_unitario, 0.0) * pi.cantidad) FROM pedido_items pi WHERE pi.pedido_id = ped.id), 0.0) - ped.monto_pagado)
+          )
+          FROM pedidos ped
+          WHERE ped.proveedor_id = p.id
+            AND ped.estado IN ('ENVIADO', 'RECIBIDO')
+            AND ped.estado_pago != 'PAGADO'
+        ), 0.0) AS monto_pendiente_pago
+      FROM proveedores p
+      ORDER BY p.nombre COLLATE NOCASE ASC
+      """.trimIndent()
+    )
+
+    db.execSQL("DROP VIEW IF EXISTS v_repedido_habitual")
+    db.execSQL(
+      """
+      CREATE VIEW v_repedido_habitual AS
+      SELECT
+        ped.proveedor_id AS proveedor_id,
+        pi.producto_id AS producto_id,
+        COUNT(DISTINCT ped.id) AS veces_pedido,
+        AVG(pi.cantidad) AS cantidad_promedio,
+        MAX(ped.creado_en) AS ultimo_pedido_en,
+        (
+          SELECT pi2.cantidad
+          FROM pedido_items pi2
+          INNER JOIN pedidos ped2 ON ped2.id = pi2.pedido_id
+          WHERE ped2.proveedor_id = ped.proveedor_id
+            AND pi2.producto_id = pi.producto_id
+            AND ped2.estado IN ('ENVIADO', 'RECIBIDO')
+          ORDER BY ped2.creado_en DESC, pi2.id DESC
+          LIMIT 1
+        ) AS ultima_cantidad
+      FROM pedido_items pi
+      INNER JOIN pedidos ped ON ped.id = pi.pedido_id
+      WHERE ped.estado IN ('ENVIADO', 'RECIBIDO')
+        AND pi.producto_id IS NOT NULL
+      GROUP BY ped.proveedor_id, pi.producto_id
+      """.trimIndent()
+    )
+
+    db.execSQL("DROP VIEW IF EXISTS v_cuentas_por_pagar")
+    db.execSQL(
+      """
+      CREATE VIEW v_cuentas_por_pagar AS
+      SELECT
+        ped.id AS pedido_id,
+        ped.proveedor_id AS proveedor_id,
+        ped.proveedor_nombre AS proveedor_nombre,
+        ped.numero_oc AS numero_oc,
+        ped.estado AS estado_pedido,
+        ped.estado_pago AS estado_pago,
+        ped.monto_pagado AS monto_pagado,
+        ped.fecha_vencimiento AS fecha_vencimiento,
+        COALESCE((SELECT SUM(COALESCE(pi.precio_unitario, 0.0) * pi.cantidad) FROM pedido_items pi WHERE pi.pedido_id = ped.id), 0.0) AS total_pedido
+      FROM pedidos ped
+      WHERE ped.estado IN ('ENVIADO', 'RECIBIDO')
+        AND ped.estado_pago != 'PAGADO'
+      ORDER BY CASE WHEN ped.fecha_vencimiento IS NULL THEN 1 ELSE 0 END,
+               ped.fecha_vencimiento ASC,
+               ped.creado_en DESC
+      """.trimIndent()
+    )
   }
 
   private fun createOrderDraftTable(db: SQLiteDatabase) {
@@ -210,6 +411,6 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
 
   companion object {
     const val DATABASE_NAME = "pedidos_proveedores.db"
-    const val DATABASE_VERSION = 5
+    const val DATABASE_VERSION = 6
   }
 }

@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -121,6 +122,7 @@ fun ProveedorDetalleScreen(
   onClearImageForProduct: (Producto) -> Unit = {},
   onAutoFetchMissingImages: () -> Unit = {},
   onCancelBatchImageSearch: () -> Unit = {},
+  onSearchProductsFts: suspend (String) -> List<Producto> = { emptyList() },
   onStartOrder: () -> Unit,
   onOpenConciliar: () -> Unit = {},
 ) {
@@ -157,14 +159,33 @@ fun ProveedorDetalleScreen(
     }
   }
 
-  val filteredProducts = remember(productos, searchQuery) {
-    if (searchQuery.isBlank()) productos
-    else {
-      val q = searchQuery.trim().lowercase()
-      productos.filter {
-        it.nombre.lowercase().contains(q) ||
-          it.codigo.lowercase().contains(q) ||
-          it.categoria.lowercase().contains(q)
+  var ftsFiltered by remember { mutableStateOf<List<Producto>?>(null) }
+
+  LaunchedEffect(searchQuery, productos) {
+    val q = searchQuery.trim()
+    if (q.length < 2) {
+      ftsFiltered = null
+    } else {
+      val hits = onSearchProductsFts(q)
+      ftsFiltered = hits
+    }
+  }
+
+  val filteredProducts = remember(productos, searchQuery, ftsFiltered) {
+    val q = searchQuery.trim()
+    if (q.isEmpty()) {
+      productos
+    } else {
+      val fts = ftsFiltered
+      if (fts != null && fts.isNotEmpty()) {
+        fts
+      } else {
+        val low = q.lowercase()
+        productos.filter {
+          it.nombre.lowercase().contains(low) ||
+            it.codigo.lowercase().contains(low) ||
+            it.categoria.lowercase().contains(low)
+        }
       }
     }
   }
@@ -238,6 +259,36 @@ fun ProveedorDetalleScreen(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
           )
+        }
+      }
+
+      if (proveedor.tieneCondicionesComerciales()) {
+        item(key = "prov_commercial_terms") {
+          val chips = buildList {
+            proveedor.pedidoMinimoUsd?.let { add("Mín. ${PriceParser.formatCurrency(it)}") }
+            proveedor.pedidoMinimoBultos?.let { add("Mín. $it bultos") }
+            val ped = Proveedor.formatDaysReadable(proveedor.diasPedido)
+            if (ped.isNotBlank()) add("Pedido: $ped")
+            val desp = Proveedor.formatDaysReadable(proveedor.diasDespacho)
+            if (desp.isNotBlank()) add("Despacho: $desp")
+            if (proveedor.diasCredito > 0) add("Crédito: ${proveedor.diasCredito}d")
+          }
+          Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { showEditProveedor = true },
+          ) {
+            Text(
+              text = chips.joinToString(" · "),
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Medium,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+          }
         }
       }
 

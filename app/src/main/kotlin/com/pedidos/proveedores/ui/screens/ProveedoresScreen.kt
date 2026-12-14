@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Phone
@@ -37,6 +40,7 @@ import androidx.compose.material.icons.rounded.ShoppingCartCheckout
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -50,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,16 +69,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pedidos.proveedores.data.local.AppThemeMode
+import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.Proveedor
 import com.pedidos.proveedores.domain.model.ProveedorResumen
+import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.components.ProveedorFormDialog
 import com.pedidos.proveedores.ui.theme.HeroGradientEndDark
 import com.pedidos.proveedores.ui.theme.HeroGradientEndLight
 import com.pedidos.proveedores.ui.theme.HeroGradientStartDark
 import com.pedidos.proveedores.ui.theme.HeroGradientStartLight
 import com.pedidos.proveedores.ui.theme.LowStockAmber
+import com.pedidos.proveedores.ui.theme.ZeroStockRed
 import com.pedidos.proveedores.ui.theme.providerAvatarColor
 import com.pedidos.proveedores.ui.theme.providerInitials
+import kotlinx.coroutines.delay
+import java.util.Calendar
 
 @Composable
 fun ProveedoresScreen(
@@ -88,6 +98,8 @@ fun ProveedoresScreen(
   onOpenOtaDialog: () -> Unit,
   onOpenBackupDialog: () -> Unit = {},
   onOpenIsaacPos: () -> Unit,
+  onOpenPendingPayments: () -> Unit = {},
+  onSearchProductsFts: suspend (String) -> List<Producto> = { emptyList() },
   onSaveProveedor: (Proveedor) -> Unit,
   onOpenProveedor: (Long) -> Unit,
   onStartOrder: (Long) -> Unit,
@@ -95,6 +107,39 @@ fun ProveedoresScreen(
 ) {
   var searchQuery by remember { mutableStateOf("") }
   var showAddDialog by remember { mutableStateOf(false) }
+  var ftsProductMatches by remember { mutableStateOf<List<Producto>>(emptyList()) }
+
+  LaunchedEffect(searchQuery) {
+    val clean = searchQuery.trim()
+    if (clean.length < 2) {
+      ftsProductMatches = emptyList()
+    } else {
+      delay(120L)
+      ftsProductMatches = onSearchProductsFts(clean)
+    }
+  }
+
+  val todayIsoDay = remember {
+    when (Calendar.getInstance().get(Calendar.DAY_OF_WEEK)) {
+      Calendar.MONDAY -> 1
+      Calendar.TUESDAY -> 2
+      Calendar.WEDNESDAY -> 3
+      Calendar.THURSDAY -> 4
+      Calendar.FRIDAY -> 5
+      Calendar.SATURDAY -> 6
+      else -> 7
+    }
+  }
+  val todayLabel = Proveedor.DAY_SHORT_LABELS.firstOrNull { it.first == todayIsoDay }?.second.orEmpty()
+  val proveedoresHoy = remember(proveedores, todayIsoDay) {
+    proveedores.filter { it.proveedor.tocaPedirEnDia(todayIsoDay) }
+  }
+  val totalPedidosPendientesPago = remember(proveedores) { proveedores.sumOf { it.pedidosPendientesPago } }
+  val totalMontoPendientePago = remember(proveedores) { proveedores.sumOf { it.montoPendientePago } }
+  val hayPagosVencidos = remember(proveedores) { proveedores.any { it.tienePagosVencidos } }
+  val proveedorNombreById = remember(proveedores) {
+    proveedores.associate { it.proveedor.id to it.proveedor.nombre }
+  }
 
   val totalProductosCatalogos = remember(proveedores) { proveedores.sumOf { it.cantidadProductos } }
   val totalBajoStock = remember(proveedores) { proveedores.sumOf { it.productosBajoStock } }
@@ -338,12 +383,26 @@ fun ProveedoresScreen(
         }
       }
 
+      if (proveedores.isNotEmpty() && (proveedoresHoy.isNotEmpty() || totalPedidosPendientesPago > 0) && searchQuery.isBlank()) {
+        item(key = "agenda_hoy") {
+          AgendaHoyCard(
+            todayLabel = todayLabel,
+            proveedoresHoy = proveedoresHoy,
+            pedidosPendientesPago = totalPedidosPendientesPago,
+            montoPendientePago = totalMontoPendientePago,
+            hayPagosVencidos = hayPagosVencidos,
+            onStartOrder = onStartOrder,
+            onOpenPendingPayments = onOpenPendingPayments,
+          )
+        }
+      }
+
       if (proveedores.isNotEmpty()) {
         item(key = "search_bar") {
           OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Buscar proveedor o WhatsApp...") },
+            placeholder = { Text("Buscar proveedor, WhatsApp o producto...") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
             trailingIcon = if (searchQuery.isNotEmpty()) {
               {
@@ -359,11 +418,32 @@ fun ProveedoresScreen(
         }
       }
 
+      if (ftsProductMatches.isNotEmpty() && searchQuery.trim().length >= 2) {
+        item(key = "fts_header") {
+          Text(
+            text = "Productos encontrados (${ftsProductMatches.size})",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 2.dp),
+          )
+        }
+        items(ftsProductMatches.take(12), key = { "fts_${it.id}" }) { prod ->
+          val provName = proveedorNombreById[prod.proveedorId] ?: "Proveedor"
+          FtsProductHitCard(
+            producto = prod,
+            proveedorNombre = provName,
+            onOpenProveedor = { onOpenProveedor(prod.proveedorId) },
+            onStartOrder = { onStartOrder(prod.proveedorId) },
+          )
+        }
+      }
+
       if (proveedores.isEmpty()) {
         item(key = "empty_state") {
           EmptyProveedoresState(onAddClick = { showAddDialog = true })
         }
-      } else if (filtered.isEmpty()) {
+      } else if (filtered.isEmpty() && ftsProductMatches.isEmpty()) {
         item(key = "empty_filter") {
           Box(
             modifier = Modifier
@@ -372,16 +452,28 @@ fun ProveedoresScreen(
             contentAlignment = Alignment.Center,
           ) {
             Text(
-              "No hay proveedores que coincidan con \"$searchQuery\"",
+              "Sin proveedores ni productos para \"$searchQuery\"",
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
         }
-      } else {
+      } else if (filtered.isNotEmpty()) {
+        if (ftsProductMatches.isNotEmpty() && searchQuery.trim().length >= 2) {
+          item(key = "prov_matches_header") {
+            Text(
+              text = "Proveedores (${filtered.size})",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(top = 4.dp),
+            )
+          }
+        }
         items(filtered, key = { it.proveedor.id }) { resumen ->
           ProveedorCard(
             resumen = resumen,
+            isOrderDayToday = resumen.proveedor.tocaPedirEnDia(todayIsoDay),
             onOpenCatalog = { onOpenProveedor(resumen.proveedor.id) },
             onStartOrder = { onStartOrder(resumen.proveedor.id) },
           )
@@ -435,8 +527,178 @@ private fun HeroKpiBox(
 }
 
 @Composable
+private fun AgendaHoyCard(
+  todayLabel: String,
+  proveedoresHoy: List<ProveedorResumen>,
+  pedidosPendientesPago: Int,
+  montoPendientePago: Double,
+  hayPagosVencidos: Boolean,
+  onStartOrder: (Long) -> Unit,
+  onOpenPendingPayments: () -> Unit,
+) {
+  Card(
+    shape = RoundedCornerShape(12.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(
+      1.dp,
+      if (hayPagosVencidos) ZeroStockRed.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+    ),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      if (proveedoresHoy.isNotEmpty()) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Icon(
+            Icons.Rounded.EventAvailable,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.size(15.dp),
+          )
+          Text(
+            text = "Agenda de hoy ($todayLabel) · Toca pedir:",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          items(proveedoresHoy, key = { "hoy_${it.proveedor.id}" }) { item ->
+            AssistChip(
+              onClick = { onStartOrder(item.proveedor.id) },
+              label = { Text(item.proveedor.nombre, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+              leadingIcon = {
+                Icon(
+                  Icons.Rounded.ShoppingCartCheckout,
+                  contentDescription = null,
+                  modifier = Modifier.size(15.dp),
+                )
+              },
+            )
+          }
+        }
+      }
+
+      if (pedidosPendientesPago > 0) {
+        val accent = if (hayPagosVencidos) ZeroStockRed else LowStockAmber
+        Surface(
+          color = accent.copy(alpha = 0.11f),
+          shape = RoundedCornerShape(8.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenPendingPayments),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+              Icon(
+                Icons.Rounded.AccountBalanceWallet,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(15.dp),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = buildString {
+                  append("$pedidosPendientesPago por pagar")
+                  if (hayPagosVencidos) append(" (con vencidos)")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            if (montoPendientePago > 0.0) {
+              Text(
+                text = PriceParser.formatCurrency(montoPendientePago),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun FtsProductHitCard(
+  producto: Producto,
+  proveedorNombre: String,
+  onOpenProveedor: () -> Unit,
+  onStartOrder: () -> Unit,
+) {
+  Card(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable(onClick = onOpenProveedor),
+    shape = RoundedCornerShape(10.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 10.dp, vertical = 7.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = producto.nombre,
+          style = MaterialTheme.typography.bodySmall,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        val meta = buildList {
+          add(proveedorNombre)
+          if (producto.codigo.isNotBlank()) add("Cód: ${producto.codigo}")
+          add(producto.unidad)
+        }.joinToString(" · ")
+        Text(
+          text = meta,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      producto.precio?.let { price ->
+        Text(
+          text = PriceParser.formatCurrency(price),
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.padding(horizontal = 8.dp),
+        )
+      }
+      TextButton(
+        onClick = onStartOrder,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+      ) {
+        Text("Pedir", style = MaterialTheme.typography.labelMedium)
+      }
+    }
+  }
+}
+
+@Composable
 private fun ProveedorCard(
   resumen: ProveedorResumen,
+  isOrderDayToday: Boolean = false,
   onOpenCatalog: () -> Unit,
   onStartOrder: () -> Unit,
 ) {
@@ -502,6 +764,24 @@ private fun ProveedorCard(
             )
           }
         }
+        val termsSummary = remember(prov) {
+          buildList {
+            prov.pedidoMinimoUsd?.let { add("Mín. ${PriceParser.formatCurrency(it)}") }
+            prov.pedidoMinimoBultos?.let { add("Mín. $it bultos") }
+            if (prov.diasCredito > 0) add("Créd. ${prov.diasCredito}d")
+            val pedDays = Proveedor.formatDaysReadable(prov.diasPedido)
+            if (pedDays.isNotBlank()) add("Ped: $pedDays")
+          }.joinToString(" · ")
+        }
+        if (termsSummary.isNotBlank()) {
+          Text(
+            text = termsSummary,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
           StatPill(
             icon = Icons.Rounded.Inventory2,
@@ -509,6 +789,14 @@ private fun ProveedorCard(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             bg = MaterialTheme.colorScheme.surfaceVariant,
           )
+          if (isOrderDayToday) {
+            StatPill(
+              icon = Icons.Rounded.EventAvailable,
+              text = "Hoy",
+              tint = MaterialTheme.colorScheme.secondary,
+              bg = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+            )
+          }
           if (resumen.cantidadCatalogos > 0) {
             StatPill(
               icon = Icons.Rounded.Description,
@@ -523,6 +811,19 @@ private fun ProveedorCard(
               text = "${resumen.productosBajoStock} bajo",
               tint = LowStockAmber,
               bg = LowStockAmber.copy(alpha = 0.14f),
+            )
+          }
+          if (resumen.pedidosPendientesPago > 0) {
+            val payColor = if (resumen.tienePagosVencidos) ZeroStockRed else LowStockAmber
+            StatPill(
+              icon = Icons.Rounded.AccountBalanceWallet,
+              text = if (resumen.montoPendientePago > 0.0) {
+                PriceParser.formatCurrency(resumen.montoPendientePago)
+              } else {
+                "${resumen.pedidosPendientesPago} pag."
+              },
+              tint = payColor,
+              bg = payColor.copy(alpha = 0.14f),
             )
           }
         }

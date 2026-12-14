@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
               isaacPosClient = container.isaacPosClient,
               pricingSettingsStore = container.pricingSettingsStore,
               bcvRateClient = container.bcvRateClient,
+              businessProfileStore = container.businessProfileStore,
             )
           )
           MainNavigation(
