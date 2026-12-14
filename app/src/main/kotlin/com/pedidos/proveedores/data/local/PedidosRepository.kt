@@ -28,6 +28,7 @@ import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.ProductoImportado
 import com.pedidos.proveedores.domain.model.Proveedor
 import com.pedidos.proveedores.domain.model.ProveedorResumen
+import com.pedidos.proveedores.domain.model.RecepcionItemInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -113,6 +114,13 @@ interface PedidosRepository {
     montoPagado: Double,
     fechaVencimiento: Long?,
   )
+  suspend fun savePedidoRecepcion(
+    pedidoId: Long,
+    itemsRecepcion: List<RecepcionItemInput>,
+    notasRecepcion: String,
+    actualizarCatalogoCostos: Boolean,
+    pricingSettings: PricingSettings = PricingSettings(),
+  ): Int
   suspend fun deletePedido(pedidoId: Long)
 
   // Consultas SQLite nativas de alto rendimiento (FTS4 + Vistas SQL)
@@ -1102,6 +1110,9 @@ class SqlitePedidosRepository(
         if (estado == PedidoEstado.ENVIADO) {
           put("enviado_en", now)
         }
+        if (estado == PedidoEstado.RECIBIDO) {
+          put("recibido_en", now)
+        }
       }
       if (estado != PedidoEstado.BORRADOR) {
         var provId = 0L
@@ -1144,6 +1155,130 @@ class SqlitePedidosRepository(
     }
     db.update("pedidos", cv, "id = ?", arrayOf(pedidoId.toString()))
     reloadTables(pedidos = true, proveedores = true)
+  }
+
+  override suspend fun savePedidoRecepcion(
+    pedidoId: Long,
+    itemsRecepcion: List<RecepcionItemInput>,
+    notasRecepcion: String,
+    actualizarCatalogoCostos: Boolean,
+    pricingSettings: PricingSettings,
+  ): Int = withContext(Dispatchers.IO) {
+    val db = dbHelper.writableDatabase
+    val now = System.currentTimeMillis()
+    var updatedCatalogCosts = 0
+
+    db.beginTransaction()
+    try {
+      var provId = 0L
+      var existingOc = ""
+      var existingDue: Long? = null
+      db.rawQuery(
+        "SELECT proveedor_id, numero_oc, fecha_vencimiento FROM pedidos WHERE id = ?",
+        arrayOf(pedidoId.toString()),
+      ).use { c ->
+        if (c.moveToFirst()) {
+          provId = c.getLong(0)
+          existingOc = c.getStringOrNull(1).orEmpty()
+          existingDue = c.getLongOrNull(2)
+        }
+      }
+
+      val pedidoCv = ContentValues().apply {
+        put("estado", PedidoEstado.RECIBIDO.name)
+        put("recibido_en", now)
+        put("notas_recepcion", notasRecepcion.trim())
+        if (existingOc.isBlank()) {
+          put("numero_oc", generateNextOcNumber(db, now))
+        }
+        if (existingDue == null && provId > 0L) {
+          computeDueDateForOrder(db, provId, PedidoEstado.RECIBIDO, now)?.let {
+            put("fecha_vencimiento", it)
+          }
+        }
+      }
+      db.update("pedidos", pedidoCv, "id = ?", arrayOf(pedidoId.toString()))
+
+      for (entry in itemsRecepcion) {
+        val itemCv = ContentValues().apply {
+          put("cantidad_recibida", entry.cantidadRecibida.coerceAtLeast(0.0))
+          if (entry.costoFacturado != null && entry.costoFacturado >= 0.0) {
+            put("costo_facturado", entry.costoFacturado)
+          } else {
+            putNull("costo_facturado")
+          }
+        }
+        db.update(
+          "pedido_items",
+          itemCv,
+          "id = ? AND pedido_id = ?",
+          arrayOf(entry.pedidoItemId.toString(), pedidoId.toString()),
+        )
+
+        if (actualizarCatalogoCostos && entry.productoId != null && entry.costoFacturado != null && entry.costoFacturado > 0.0) {
+          var currentProd: Producto? = null
+          db.rawQuery(
+            """
+            SELECT id, proveedor_id, catalogo_id, codigo, nombre, unidad, precio, categoria,
+                   imagen_ruta, pagina_pdf, stock_pos, precio_venta_pos, isaac_pos_id,
+                   unidades_por_empaque, es_gravado
+            FROM productos WHERE id = ?
+            """.trimIndent(),
+            arrayOf(entry.productoId.toString()),
+          ).use { c ->
+            if (c.moveToFirst()) currentProd = c.toProducto()
+          }
+          val prod = currentProd
+          if (prod != null) {
+            val prevPrice = prod.precio
+            val changed = prevPrice == null || abs(prevPrice - entry.costoFacturado) > 0.009
+            if (changed) {
+              val prodCv = ContentValues().apply { put("precio", entry.costoFacturado) }
+              db.update("productos", prodCv, "id = ?", arrayOf(prod.id.toString()))
+              val cat = prod.catalogoId?.let { loadCatalogoById(db, it) }
+              val moneda = cat?.moneda ?: MonedaCatalogo.USD
+              val pos = prod.isaacPosId?.let { loadIsaacPosById(db, it) }
+              val (costUsd, tasaUsada) = PricingIntelligenceEngine.computeEffectiveUnitCostUsd(
+                rawPrice = entry.costoFacturado,
+                producto = prod.copy(precio = entry.costoFacturado),
+                catalogo = cat,
+                posProduct = pos,
+                settings = pricingSettings,
+              )
+              if (costUsd != null && costUsd > 0.0) {
+                insertPriceHistoryRow(
+                  db = db,
+                  proveedorId = prod.proveedorId,
+                  productoId = prod.id,
+                  isaacPosId = prod.isaacPosId,
+                  catalogoId = prod.catalogoId,
+                  nombreProducto = prod.nombre,
+                  unidad = prod.unidad,
+                  precioOriginal = entry.costoFacturado,
+                  moneda = moneda,
+                  tasaUsadaBs = tasaUsada,
+                  costoUnitarioUsd = costUsd,
+                  registradoEn = now,
+                )
+              }
+              updatedCatalogCosts++
+            }
+          }
+        }
+      }
+
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+
+    reloadTables(
+      pedidos = true,
+      proveedores = true,
+      productos = updatedCatalogCosts > 0,
+      historial = updatedCatalogCosts > 0,
+    )
+    updatedCatalogCosts
   }
 
   override suspend fun deletePedido(pedidoId: Long) = withContext(Dispatchers.IO) {
@@ -1638,7 +1773,12 @@ class SqlitePedidosRepository(
   private fun loadPedidos(db: android.database.sqlite.SQLiteDatabase): List<Pedido> {
     val itemsByPedido = mutableMapOf<Long, MutableList<PedidoItem>>()
     db.rawQuery(
-      "SELECT id, pedido_id, producto_id, codigo, nombre, unidad, precio_unitario, cantidad FROM pedido_items ORDER BY id ASC",
+      """
+      SELECT id, pedido_id, producto_id, codigo, nombre, unidad, precio_unitario, cantidad,
+             cantidad_recibida, costo_facturado
+      FROM pedido_items
+      ORDER BY id ASC
+      """.trimIndent(),
       null,
     ).use { c ->
       while (c.moveToNext()) {
@@ -1651,6 +1791,8 @@ class SqlitePedidosRepository(
           unidad = c.getString(5),
           precioUnitario = c.getDoubleOrNull(6),
           cantidad = c.getDouble(7),
+          cantidadRecibida = c.getDoubleOrNull(8),
+          costoFacturado = c.getDoubleOrNull(9),
         )
         itemsByPedido.getOrPut(item.pedidoId) { mutableListOf() }.add(item)
       }
@@ -1661,7 +1803,8 @@ class SqlitePedidosRepository(
       """
       SELECT id, proveedor_id, proveedor_nombre, proveedor_telefono, estado, notas,
              incluir_precios, creado_en, enviado_en,
-             numero_oc, estado_pago, monto_pagado, fecha_vencimiento
+             numero_oc, estado_pago, monto_pagado, fecha_vencimiento,
+             recibido_en, notas_recepcion
       FROM pedidos
       ORDER BY creado_en DESC
       """.trimIndent(),
@@ -1684,6 +1827,8 @@ class SqlitePedidosRepository(
             estadoPago = EstadoPagoPedido.fromDb(c.getStringOrNull(10)),
             montoPagado = c.getDoubleOrNull(11) ?: 0.0,
             fechaVencimiento = c.getLongOrNull(12),
+            recibidoEn = c.getLongOrNull(13),
+            notasRecepcion = c.getStringOrNull(14).orEmpty(),
             items = itemsByPedido[id].orEmpty(),
           )
         )

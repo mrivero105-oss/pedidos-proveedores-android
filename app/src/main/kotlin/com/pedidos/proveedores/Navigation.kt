@@ -61,6 +61,7 @@ import com.pedidos.proveedores.ui.screens.PedidoDetalleScreen
 import com.pedidos.proveedores.ui.screens.PreciosInteligenciaScreen
 import com.pedidos.proveedores.ui.screens.ProveedorDetalleScreen
 import com.pedidos.proveedores.ui.screens.ProveedoresScreen
+import com.pedidos.proveedores.ui.screens.RecepcionPedidoScreen
 import com.pedidos.proveedores.ui.screens.VisorImagenScreen
 import com.pedidos.proveedores.ui.screens.VisorPdfScreen
 import com.pedidos.proveedores.ui.screens.VisorTextoScreen
@@ -520,6 +521,7 @@ fun MainNavigation(
                   currencySymbol = currencySymbolForPedido(p),
                 )
               },
+              onOpenRecepcion = { backStack.add(RecepcionPedidoRoute(route.pedidoId)) },
               onOpenWhatsAppPreview = { p -> whatsAppDialogPedido = p to false },
               onCopyOrderText = { p ->
                 val text = WhatsAppOrderFormatter.format(p, p.incluirPrecios, currencySymbolForPedido(p))
@@ -543,6 +545,25 @@ fun MainNavigation(
               },
               onDelete = {
                 viewModel.deletePedido(route.pedidoId) {
+                  backStack.removeLastOrNull()
+                }
+              },
+            )
+          }
+
+          entry<RecepcionPedidoRoute> { route ->
+            val pedido = pedidos.firstOrNull { it.id == route.pedidoId }
+            RecepcionPedidoScreen(
+              pedido = pedido,
+              currencySymbol = pedido?.let { currencySymbolForPedido(it) } ?: "$",
+              onBack = { backStack.removeLastOrNull() },
+              onSaveRecepcion = { itemsRecepcion, notasRecepcion, actualizarCatalogo ->
+                viewModel.savePedidoRecepcion(
+                  pedidoId = route.pedidoId,
+                  itemsRecepcion = itemsRecepcion,
+                  notasRecepcion = notasRecepcion,
+                  actualizarCatalogoCostos = actualizarCatalogo,
+                ) {
                   backStack.removeLastOrNull()
                 }
               },

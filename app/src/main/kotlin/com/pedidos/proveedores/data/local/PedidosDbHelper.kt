@@ -107,6 +107,8 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
         estado_pago TEXT NOT NULL DEFAULT 'PENDIENTE',
         monto_pagado REAL NOT NULL DEFAULT 0.0,
         fecha_vencimiento INTEGER,
+        recibido_en INTEGER,
+        notas_recepcion TEXT NOT NULL DEFAULT '',
         FOREIGN KEY (proveedor_id) REFERENCES proveedores(id) ON DELETE CASCADE
       )
       """.trimIndent()
@@ -123,6 +125,8 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
         unidad TEXT NOT NULL DEFAULT 'u',
         precio_unitario REAL,
         cantidad REAL NOT NULL CHECK (cantidad > 0),
+        cantidad_recibida REAL,
+        costo_facturado REAL,
         FOREIGN KEY (pedido_id) REFERENCES pedidos(id) ON DELETE CASCADE,
         FOREIGN KEY (producto_id) REFERENCES productos(id) ON DELETE SET NULL
       )
@@ -134,6 +138,7 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
     createOrderDraftTable(db)
     createCoreIndexes(db)
     createV6PerformanceObjects(db, rebuildFts = false)
+    createV7DeliveryComparisonObjects(db)
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -177,6 +182,14 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
       // SQLite Pro: FTS4 unicode61 + Triggers + Vistas SQL + Índices compuestos y parciales
       createCoreIndexes(db)
       createV6PerformanceObjects(db, rebuildFts = true)
+    }
+    if (oldVersion < 7) {
+      // Registro y comparativa de entrega: pedido vs recibido y costo pedido vs costo facturado
+      db.execSQL("ALTER TABLE pedidos ADD COLUMN recibido_en INTEGER")
+      db.execSQL("ALTER TABLE pedidos ADD COLUMN notas_recepcion TEXT NOT NULL DEFAULT ''")
+      db.execSQL("ALTER TABLE pedido_items ADD COLUMN cantidad_recibida REAL")
+      db.execSQL("ALTER TABLE pedido_items ADD COLUMN costo_facturado REAL")
+      createV7DeliveryComparisonObjects(db)
     }
   }
 
@@ -345,6 +358,29 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
     )
   }
 
+  private fun createV7DeliveryComparisonObjects(db: SQLiteDatabase) {
+    db.execSQL("DROP VIEW IF EXISTS v_variacion_entregas")
+    db.execSQL(
+      """
+      CREATE VIEW v_variacion_entregas AS
+      SELECT
+        pe.id AS pedido_id,
+        pe.proveedor_id,
+        pe.numero_oc,
+        pe.recibido_en,
+        COUNT(pi.id) AS total_items,
+        SUM(CASE WHEN pi.cantidad_recibida IS NOT NULL AND pi.cantidad_recibida < pi.cantidad - 0.0001 THEN 1 ELSE 0 END) AS items_faltantes,
+        SUM(CASE WHEN pi.costo_facturado IS NOT NULL AND pi.precio_unitario IS NOT NULL AND pi.costo_facturado > pi.precio_unitario + 0.009 THEN 1 ELSE 0 END) AS items_alza_costo,
+        COALESCE(SUM(COALESCE(pi.precio_unitario, 0.0) * pi.cantidad), 0.0) AS total_pedido,
+        COALESCE(SUM(COALESCE(pi.costo_facturado, pi.precio_unitario, 0.0) * COALESCE(pi.cantidad_recibida, pi.cantidad)), 0.0) AS total_entregado
+      FROM pedidos pe
+      JOIN pedido_items pi ON pi.pedido_id = pe.id
+      WHERE pe.recibido_en IS NOT NULL
+      GROUP BY pe.id, pe.proveedor_id, pe.numero_oc, pe.recibido_en
+      """.trimIndent()
+    )
+  }
+
   private fun createOrderDraftTable(db: SQLiteDatabase) {
     db.execSQL(
       """
@@ -411,6 +447,6 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
 
   companion object {
     const val DATABASE_NAME = "pedidos_proveedores.db"
-    const val DATABASE_VERSION = 6
+    const val DATABASE_VERSION = 7
   }
 }

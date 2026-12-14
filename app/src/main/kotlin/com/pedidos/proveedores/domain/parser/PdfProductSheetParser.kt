@@ -61,6 +61,14 @@ object PdfProductSheetParser {
   // Permiso sanitario (ej. "A-159.570") por si cae en el borde izquierdo de la columna 2
   private val sanitaryPermitRegex = Regex("""(?i)\b[A-Z]-\d{2,4}\.\d{2,4}\b""")
 
+  // Precio/costo explícito con indicador de moneda o etiqueta (evita confundir códigos de barras o gramajes)
+  private val explicitPrefixPriceRegex = Regex(
+    """(?i)(?:usd|us\${'$'}|u\${'$'}s|ref\.?|bs\.?[sd]?|€|\${'$'}|precio\s*[:=]?\s*\${'$'}?|costo\s*[:=]?\s*\${'$'}?)\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,4})?|\d{1,6}(?:[.,]\d{1,4})?)\b"""
+  )
+  private val explicitSuffixPriceRegex = Regex(
+    """(?i)\b(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,4})?|\d{1,6}(?:[.,]\d{1,4})?)\s*(?:usd|us\${'$'}|ref\.?|bs\.?[sd]?|€|\${'$'}(?!\d))"""
+  )
+
   private val brandStopWords = setOf(
     "grupo", "amanecer", "cafe", "alimentos", "dellanonna", "favorito", "aurora",
     "arroz", "leche", "sardinas", "manufactura", "itc", "lata"
@@ -164,6 +172,16 @@ object PdfProductSheetParser {
         bulkWeight = bulkWeight,
       )
 
+      val fullRowSpans = tableSpans
+        .filter { it.y in minBandY..maxBandY }
+        .sortedBy { it.x }
+      val rowPrice = extractExplicitCost(fullRowSpans)
+        ?: if (barcodeAnchors.size == 1) {
+          extractExplicitCost(normalizedSpans.filter { it.y <= tableHeaderY })
+        } else {
+          null
+        }
+
       if (finalName.isNotBlank()) {
         productos.add(
           ProductoImportado(
@@ -171,7 +189,7 @@ object PdfProductSheetParser {
             codigo = anchor.barcode,
             nombre = finalName,
             unidad = finalUnit,
-            precio = null,
+            precio = rowPrice,
             categoria = category,
             paginaPdf = page.pageNumber,
             seleccionado = true,
@@ -181,6 +199,33 @@ object PdfProductSheetParser {
     }
 
     return productos
+  }
+
+  private fun extractExplicitCost(spans: List<PdfSpan>): Double? {
+    if (spans.isEmpty()) return null
+    val prices = mutableListOf<Double>()
+
+    fun collectFromText(text: String) {
+      for (m in explicitPrefixPriceRegex.findAll(text)) {
+        PriceParser.parse(m.groupValues[1])?.takeIf { it > 0.0 && it < 1_000_000.0 }?.let { prices.add(it) }
+      }
+      if (prices.isEmpty()) {
+        for (m in explicitSuffixPriceRegex.findAll(text)) {
+          PriceParser.parse(m.groupValues[1])?.takeIf { it > 0.0 && it < 1_000_000.0 }?.let { prices.add(it) }
+        }
+      }
+    }
+
+    // 1. Buscar primero en cada celda/span individual (evita cruces con columnas vecinas como códigos de barras)
+    for (span in spans) {
+      collectFromText(span.text)
+    }
+    // 2. Fallback sobre la fila completa por si el símbolo de moneda y el número quedaron en spans separados
+    if (prices.isEmpty()) {
+      collectFromText(spans.joinToString(" ") { it.text })
+    }
+    // Si aparecen costo por bulto y costo por unidad en la misma fila, priorizar el mayor (bulto/empaque)
+    return prices.maxOrNull()
   }
 
   private fun findTableHeaderY(spans: List<PdfSpan>, pageHeight: Float): Float? {
@@ -407,19 +452,20 @@ object PdfProductSheetParser {
     tableSpans: List<PdfSpan>,
     pageWidth: Float,
   ): List<BarcodeRowAnchor> {
-    val rightSpans = tableSpans.filter { it.x >= pageWidth * 0.64f }
-    val rightLines = groupIntoVisualLines(rightSpans, yTolerance = 9f)
-
-    val anchors = mutableListOf<BarcodeRowAnchor>()
-    for (line in rightLines) {
-      val joined = line.sortedBy { it.x }.joinToString(" ") { it.text }
-      val match = barcodeCandidateRegex.find(joined) ?: continue
-      val cleanedBarcode = normalizeBarcode(match.groupValues[1]) ?: continue
-      val avgY = line.map { it.y }.average().toFloat()
-      anchors.add(BarcodeRowAnchor(y = avgY, barcode = cleanedBarcode))
+    fun scanFromX(minX: Float): List<BarcodeRowAnchor> {
+      val rightSpans = tableSpans.filter { it.x >= minX }
+      val rightLines = groupIntoVisualLines(rightSpans, yTolerance = 9f)
+      val anchors = mutableListOf<BarcodeRowAnchor>()
+      for (line in rightLines) {
+        val joined = line.sortedBy { it.x }.joinToString(" ") { it.text }
+        val match = barcodeCandidateRegex.find(joined) ?: continue
+        val cleanedBarcode = normalizeBarcode(match.groupValues[1]) ?: continue
+        val avgY = line.map { it.y }.average().toFloat()
+        anchors.add(BarcodeRowAnchor(y = avgY, barcode = cleanedBarcode))
+      }
+      return anchors.sortedBy { it.y }
     }
-
-    return anchors.sortedBy { it.y }
+    return scanFromX(pageWidth * 0.64f).ifEmpty { scanFromX(pageWidth * 0.48f) }
   }
 
   internal fun normalizeBarcode(raw: String): String? {

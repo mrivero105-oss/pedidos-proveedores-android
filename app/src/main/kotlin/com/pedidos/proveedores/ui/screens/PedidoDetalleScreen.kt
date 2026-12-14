@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Business
@@ -79,6 +80,7 @@ fun PedidoDetalleScreen(
   onUpdatePago: (estadoPago: EstadoPagoPedido, montoPagado: Double, fechaVencimiento: Long?) -> Unit = { _, _, _ -> },
   onOpenBusinessProfile: () -> Unit = {},
   onSharePurchaseOrderPdf: (Pedido) -> Unit = {},
+  onOpenRecepcion: () -> Unit = {},
   onOpenWhatsAppPreview: (Pedido) -> Unit,
   onCopyOrderText: (Pedido) -> Unit,
   onEditDraft: (Pedido) -> Unit,
@@ -204,6 +206,20 @@ fun PedidoDetalleScreen(
               Text("Compartir Orden de Compra (PDF)")
             }
 
+            if (pedido.estado != PedidoEstado.BORRADOR) {
+              FilledTonalButton(
+                onClick = onOpenRecepcion,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Icon(Icons.AutoMirrored.Rounded.FactCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                  if (pedido.tieneRecepcionRegistrada) "Editar comparación de entrega"
+                  else "Verificar entrega (Comparar)"
+                )
+              }
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               OutlinedButton(
                 onClick = { onCopyOrderText(pedido) },
@@ -231,6 +247,122 @@ fun PedidoDetalleScreen(
                 Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Seguir editando borrador")
+              }
+            }
+          }
+        }
+      }
+
+      // Tarjeta de Comparativa Pedido vs Entrega (si ya se registró recepción)
+      if (pedido.tieneRecepcionRegistrada) {
+        item(key = "delivery_comparison_card") {
+          val recDateStr = pedido.recibidoEn?.let {
+            SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.forLanguageTag("es-ES")).format(Date(it))
+          }
+          val diffTotal = pedido.diferenciaTotalEntrega
+          val hasIssues = pedido.cantidadDiscrepanciasEntrega > 0
+          val accent = when {
+            pedido.itemsConAlzaCostoCount > 0 || (diffTotal != null && diffTotal > 0.009) -> ZeroStockRed
+            hasIssues -> LowStockAmber
+            else -> HealthyStockGreen
+          }
+          Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Icon(
+                    Icons.AutoMirrored.Rounded.FactCheck,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Spacer(Modifier.width(6.dp))
+                  Text(
+                    text = "Comparativa de entrega",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+                TextButton(
+                  onClick = onOpenRecepcion,
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                  Text("Ajustar", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+              if (recDateStr != null) {
+                Text(
+                  text = "Verificado: $recDateStr",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column {
+                  Text("Pedido", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Text(
+                    text = pedido.totalEstimado?.let { PriceParser.formatCurrency(it) } ?: "${PriceParser.formatQuantity(pedido.totalCantidad)} ítems",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                  Text("Recibido real", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Text(
+                    text = pedido.totalRecibido?.let { PriceParser.formatCurrency(it) }
+                      ?: "${PriceParser.formatQuantity(pedido.totalCantidadRecibida ?: 0.0)} ítems",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+                diffTotal?.let { d ->
+                  Column(horizontalAlignment = Alignment.End) {
+                    Text("Diferencia", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val sign = if (d > 0.009) "+" else ""
+                    Text(
+                      text = if (kotlin.math.abs(d) <= 0.009) "$0.00" else "$sign${PriceParser.formatCurrency(d)}",
+                      style = MaterialTheme.typography.titleSmall,
+                      fontWeight = FontWeight.Bold,
+                      color = accent,
+                    )
+                  }
+                }
+              }
+              val issuesLine = if (!hasIssues) {
+                "Entrega completa y costos exactos respecto al pedido ✓"
+              } else {
+                buildList {
+                  if (pedido.itemsFaltantesCount > 0) add("${pedido.itemsFaltantesCount} ítem(s) con faltante")
+                  if (pedido.itemsConAlzaCostoCount > 0) add("${pedido.itemsConAlzaCostoCount} ítem(s) subieron de costo")
+                  val other = pedido.cantidadDiscrepanciasEntrega - pedido.itemsFaltantesCount - pedido.itemsConAlzaCostoCount
+                  if (other > 0) add("$other otro(s) ajuste(s)")
+                }.joinToString(" · ")
+              }
+              Text(
+                text = issuesLine,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+              )
+              if (pedido.notasRecepcion.isNotBlank()) {
+                Text(
+                  text = "Obs.: ${pedido.notasRecepcion}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
               }
             }
           }
@@ -373,14 +505,54 @@ fun PedidoDetalleScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
+              if (item.cantidadRecibida != null) {
+                val recCost = item.costoRealEfectivo
+                val recLine = buildString {
+                  append("Recibido: ${PriceParser.formatQuantity(item.cantidadRecibida)} ${item.unidad}")
+                  recCost?.let { append(" × ${PriceParser.formatCurrency(it)}") }
+                  val qDiff = item.diferenciaCantidad
+                  if (qDiff != null && kotlin.math.abs(qDiff) > 0.0001) {
+                    val sign = if (qDiff > 0) "+" else ""
+                    append(" ($sign${PriceParser.formatQuantity(qDiff)})")
+                  }
+                  val cDiff = item.diferenciaCostoUnitario
+                  if (cDiff != null && kotlin.math.abs(cDiff) > 0.009) {
+                    val sign = if (cDiff > 0) "+" else ""
+                    append(" · Costo $sign${PriceParser.formatCurrency(cDiff)}")
+                  }
+                }
+                val recColor = when {
+                  (item.diferenciaCostoUnitario ?: 0.0) > 0.009 || item.cantidadRecibida <= 0.0 -> ZeroStockRed
+                  item.tieneDiscrepanciaEntrega -> LowStockAmber
+                  else -> HealthyStockGreen
+                }
+                Text(
+                  text = recLine,
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = recColor,
+                )
+              }
             }
-            item.subtotal?.let { sub ->
-              Text(
-                text = PriceParser.formatCurrency(sub),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-              )
+            Column(horizontalAlignment = Alignment.End) {
+              item.subtotal?.let { sub ->
+                Text(
+                  text = PriceParser.formatCurrency(sub),
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+              item.subtotalRecibido?.let { recSub ->
+                if (item.subtotal == null || kotlin.math.abs(recSub - item.subtotal!!) > 0.009) {
+                  Text(
+                    text = "Real: ${PriceParser.formatCurrency(recSub)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if ((item.diferenciaSubtotal ?: 0.0) > 0.009) ZeroStockRed else LowStockAmber,
+                  )
+                }
+              }
             }
           }
         }

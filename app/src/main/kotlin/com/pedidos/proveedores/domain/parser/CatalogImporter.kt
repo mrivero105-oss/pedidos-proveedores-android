@@ -50,8 +50,16 @@ class CatalogImporter(
       when (formato) {
         CatalogoFormato.PDF -> {
           val offline = parsePdfOffline(proveedorId, targetFile, displayName)
-          if (offline.productos.size < 2 && aiSettings.isConfigured) {
-            onProgress(0, 1, "PDF visual detectado; leyendo con IA Gemini...")
+          val offlineHasPrices = offline.productos.any { it.precio != null }
+          val shouldEscalateToAi = aiSettings.isConfigured &&
+            (offline.productos.size < 2 || (!offlineHasPrices && offline.monedaSugerida != null))
+          if (shouldEscalateToAi) {
+            onProgress(
+              0,
+              1,
+              if (offline.productos.size < 2) "PDF visual detectado; leyendo productos y costos con IA Gemini..."
+              else "Detectando costos del catálogo PDF con IA Gemini...",
+            )
             val aiAttempt = runCatching {
               extractPdfWithGemini(
                 proveedorId = proveedorId,
@@ -62,8 +70,17 @@ class CatalogImporter(
                 onProgress = onProgress,
               )
             }
-            if (aiAttempt.isSuccess && aiAttempt.getOrThrow().productos.isNotEmpty()) {
-              aiAttempt.getOrThrow()
+            if (aiAttempt.isSuccess) {
+              val aiRes = aiAttempt.getOrThrow()
+              val aiHasPrices = aiRes.productos.any { it.precio != null }
+              if (aiRes.productos.isNotEmpty() && (offline.productos.size < 2 || aiHasPrices)) {
+                aiRes.copy(
+                  monedaSugerida = aiRes.monedaSugerida ?: offline.monedaSugerida,
+                  modoIvaSugerido = aiRes.modoIvaSugerido ?: offline.modoIvaSugerido,
+                )
+              } else {
+                offline
+              }
             } else {
               offline
             }
@@ -383,10 +400,25 @@ class CatalogImporter(
     }
 
     val sheetProducts = PdfProductSheetParser.extractFromPages(bundle.pages)
+    val textProducts = PdfTextProductExtractor.extractFromText(bundle.plainText)
+    val (monedaHint, ivaHint) = PdfTextProductExtractor.detectPricingHints(bundle.plainText)
     val (productosBase, metodo) = if (sheetProducts.isNotEmpty()) {
-      sheetProducts to "Espacial fichas PDF (offline)"
+      // Si el parser de fichas no trajo precio en alguna fila pero el texto tabular sí, complementar costos
+      val textPriceByCode = textProducts.mapNotNull { p ->
+        val c = p.codigo.trim().lowercase()
+        val pr = p.precio
+        if (c.isNotEmpty() && pr != null) c to pr else null
+      }.toMap()
+      val merged = sheetProducts.map { item ->
+        if (item.precio != null) item
+        else {
+          val byCode = item.codigo.trim().lowercase().takeIf { it.isNotEmpty() }?.let { textPriceByCode[it] }
+          if (byCode != null) item.copy(precio = byCode) else item
+        }
+      }
+      merged to "Espacial fichas PDF (offline)"
     } else {
-      PdfTextProductExtractor.extractFromText(bundle.plainText) to "Tabla de precios PDF (offline)"
+      textProducts to "Tabla de precios PDF (offline)"
     }
 
     val thumbsDir = File(context.filesDir, "catalogos/prov_$proveedorId/thumbs_${file.nameWithoutExtension}")
@@ -403,6 +435,8 @@ class CatalogImporter(
         "Este PDF no tiene texto seleccionable (es puramente imagen/escaneado). Usa \"Leer con IA\" para leerlo visualmente o guárdalo para verlo en el visor PDF."
       productos.isEmpty() ->
         "No se reconocieron productos automáticamente en modo offline. Usa \"Leer con IA\" para analizar el diseño visual del catálogo o consulta el PDF en el visor."
+      productos.none { it.precio != null } ->
+        "Productos extraídos sin costo visible en el PDF. Puedes editar el costo de cada ítem aquí o usar \"Mejorar con IA\" si el PDF tiene precios en imagen."
       else -> null
     }
 
@@ -413,6 +447,8 @@ class CatalogImporter(
       productos = productos,
       advertencia = advertencia,
       metodoExtraccion = metodo,
+      monedaSugerida = monedaHint,
+      modoIvaSugerido = ivaHint,
     )
   }
 

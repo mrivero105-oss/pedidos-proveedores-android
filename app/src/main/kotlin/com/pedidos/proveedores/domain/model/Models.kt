@@ -239,10 +239,54 @@ data class PedidoItem(
   val unidad: String = "u",
   val precioUnitario: Double? = null,
   val cantidad: Double,
+  val cantidadRecibida: Double? = null,
+  val costoFacturado: Double? = null,
 ) {
   val subtotal: Double?
     get() = precioUnitario?.let { it * cantidad }
+
+  val costoRealEfectivo: Double?
+    get() = costoFacturado ?: precioUnitario
+
+  val subtotalRecibido: Double?
+    get() {
+      val qty = cantidadRecibida ?: return null
+      return costoRealEfectivo?.let { it * qty }
+    }
+
+  val diferenciaCantidad: Double?
+    get() = cantidadRecibida?.let { it - cantidad }
+
+  val diferenciaCostoUnitario: Double?
+    get() {
+      val fact = costoFacturado ?: return null
+      val orig = precioUnitario ?: return null
+      return fact - orig
+    }
+
+  val diferenciaSubtotal: Double?
+    get() {
+      val rec = subtotalRecibido ?: return null
+      val orig = subtotal ?: return null
+      return rec - orig
+    }
+
+  val tieneDiscrepanciaEntrega: Boolean
+    get() {
+      val recQty = cantidadRecibida ?: return false
+      val qtyDiff = kotlin.math.abs(recQty - cantidad) > 0.0001
+      val costDiff = costoFacturado != null && precioUnitario != null &&
+        kotlin.math.abs(costoFacturado - precioUnitario) > 0.009
+      return qtyDiff || costDiff
+    }
 }
+
+data class RecepcionItemInput(
+  val pedidoItemId: Long,
+  val productoId: Long? = null,
+  val cantidadRecibida: Double,
+  val costoFacturado: Double? = null,
+)
 
 data class Pedido(
   val id: Long = 0L,
@@ -258,6 +302,8 @@ data class Pedido(
   val estadoPago: EstadoPagoPedido = EstadoPagoPedido.PENDIENTE,
   val montoPagado: Double = 0.0,
   val fechaVencimiento: Long? = null,
+  val recibidoEn: Long? = null,
+  val notasRecepcion: String = "",
   val items: List<PedidoItem> = emptyList(),
 ) {
   val totalCantidad: Double
@@ -269,10 +315,45 @@ data class Pedido(
       return if (conPrecio.isEmpty()) null else conPrecio.sum()
     }
 
+  val tieneRecepcionRegistrada: Boolean
+    get() = recibidoEn != null || items.any { it.cantidadRecibida != null }
+
+  val totalCantidadRecibida: Double?
+    get() = if (!tieneRecepcionRegistrada) null else items.sumOf { it.cantidadRecibida ?: 0.0 }
+
+  val totalRecibido: Double?
+    get() {
+      if (!tieneRecepcionRegistrada) return null
+      val conPrecio = items.mapNotNull { it.subtotalRecibido }
+      return if (conPrecio.isEmpty()) null else conPrecio.sum()
+    }
+
+  val diferenciaTotalEntrega: Double?
+    get() {
+      val rec = totalRecibido ?: return null
+      val ped = totalEstimado ?: return null
+      return rec - ped
+    }
+
+  val cantidadDiscrepanciasEntrega: Int
+    get() = items.count { it.tieneDiscrepanciaEntrega }
+
+  val itemsFaltantesCount: Int
+    get() = items.count {
+      val d = it.diferenciaCantidad
+      d != null && d < -0.0001
+    }
+
+  val itemsConAlzaCostoCount: Int
+    get() = items.count {
+      val d = it.diferenciaCostoUnitario
+      d != null && d > 0.009
+    }
+
   val saldoPendiente: Double
     get() {
       if (estadoPago == EstadoPagoPedido.PAGADO) return 0.0
-      val total = totalEstimado ?: return 0.0
+      val total = totalRecibido ?: totalEstimado ?: return 0.0
       return (total - montoPagado).coerceAtLeast(0.0)
     }
 

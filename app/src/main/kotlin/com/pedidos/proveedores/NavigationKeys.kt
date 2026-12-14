@@ -10,5 +10,6 @@ import kotlinx.serialization.Serializable
 @Serializable data class VisorImagenRoute(val rutas: List<String>, val titulo: String) : NavKey
 @Serializable data class VisorTextoRoute(val rutaLocal: String, val titulo: String) : NavKey
 @Serializable data class PedidoDetalleRoute(val pedidoId: Long) : NavKey
+@Serializable data class RecepcionPedidoRoute(val pedidoId: Long) : NavKey
 @Serializable data object IsaacPosSyncRoute : NavKey
 @Serializable data class ConciliarCatalogoRoute(val proveedorId: Long) : NavKey

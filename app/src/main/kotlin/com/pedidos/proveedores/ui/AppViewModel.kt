@@ -43,6 +43,7 @@ import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.ProductoImportado
 import com.pedidos.proveedores.domain.model.Proveedor
 import com.pedidos.proveedores.domain.model.ProveedorResumen
+import com.pedidos.proveedores.domain.model.RecepcionItemInput
 import com.pedidos.proveedores.domain.model.ResultadoImportacion
 import com.pedidos.proveedores.domain.ota.OtaCheckResult
 import com.pedidos.proveedores.domain.ota.OtaInstallLaunchResult
@@ -1609,6 +1610,31 @@ class AppViewModel(
         fechaVencimiento = fechaVencimiento,
       )
       showMessage("Pago actualizado: ${estadoPago.etiqueta}")
+    }
+  }
+
+  fun savePedidoRecepcion(
+    pedidoId: Long,
+    itemsRecepcion: List<RecepcionItemInput>,
+    notasRecepcion: String,
+    actualizarCatalogoCostos: Boolean,
+    onSaved: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      val updatedCatalogCosts = repository.savePedidoRecepcion(
+        pedidoId = pedidoId,
+        itemsRecepcion = itemsRecepcion,
+        notasRecepcion = notasRecepcion,
+        actualizarCatalogoCostos = actualizarCatalogoCostos,
+        pricingSettings = pricingSettingsStore.settings.value,
+      )
+      val msg = if (updatedCatalogCosts > 0) {
+        "Entrega verificada · $updatedCatalogCosts costo(s) actualizados en catálogo"
+      } else {
+        "Entrega verificada y comparada con el pedido"
+      }
+      showMessage(msg)
+      onSaved()
     }
   }
 

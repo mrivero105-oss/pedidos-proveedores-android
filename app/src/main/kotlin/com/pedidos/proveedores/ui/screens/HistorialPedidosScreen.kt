@@ -321,6 +321,15 @@ private fun PedidoHistoryCard(
               color = MaterialTheme.colorScheme.primary,
             )
           }
+          if (pedido.tieneRecepcionRegistrada && pedido.cantidadDiscrepanciasEntrega > 0) {
+            val realStr = pedido.totalRecibido?.let { " · Real ${PriceParser.formatCurrency(it)}" }.orEmpty()
+            Text(
+              text = "${pedido.cantidadDiscrepanciasEntrega} dif. entrega$realStr",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (pedido.itemsConAlzaCostoCount > 0) ZeroStockRed else LowStockAmber,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
           if (pedido.estado != PedidoEstado.BORRADOR && pedido.estadoPago == EstadoPagoPedido.ABONADO && pedido.saldoPendiente > 0.0) {
             Text(
               text = "Resta ${PriceParser.formatCurrency(pedido.saldoPendiente)}",

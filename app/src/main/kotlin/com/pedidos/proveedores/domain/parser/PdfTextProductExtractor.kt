@@ -1,22 +1,36 @@
 package com.pedidos.proveedores.domain.parser
 
+import com.pedidos.proveedores.domain.model.ModoIvaCatalogo
+import com.pedidos.proveedores.domain.model.MonedaCatalogo
 import com.pedidos.proveedores.domain.model.ProductoImportado
 
 /**
- * Extrae productos estructurados a partir del texto obtenido de un catálogo PDF.
- * Lógica pura en Kotlin (testeable en JVM) que reconoce líneas de listas de precios
- * con código/SKU opcional, nombre del producto, unidad opcional y precio al final.
+ * Extrae productos y sus costos de compra a partir del texto obtenido de un catálogo PDF.
+ * Lógica pura en Kotlin (testeable en JVM) que reconoce líneas tabulares y libres de listas
+ * de precios con código/SKU opcional, nombre del producto, empaque/unidad, indicadores fiscales
+ * (G)/(E)/+IVA y costo (USD, Ref., Bs., etc.).
  */
 object PdfTextProductExtractor {
 
-  // Precio al final de línea: "$1.250,50", "USD 45.00", "18.500", "12,50"
+  // Precio al final de línea: "$1.250,50", "USD 45.00", "Ref. 18.50", "Bs. 850,00", "12,50"
   private val trailingPriceRegex = Regex(
-    """(?i)(?:^|\s)((?:usd|us\${'$'}|u\${'$'}s|ars|mxn|cop|clp|pen|uyu|bs\.?|s/|eur|€|\${'$'}|£)?\s*\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2}))\s*$"""
+    """(?i)(?:^|\s)((?:usd|us\${'$'}|u\${'$'}s|ves|ref\.?|ars|mxn|cop|clp|pen|uyu|bs\.?[sd]?|s/|eur|€|\${'$'}|£)?\s*\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,4})?|\d+(?:[.,]\d{1,4}))(?:\s*(?:usd|us\${'$'}|ves|ref\.?|bs\.?[sd]?|€|\${'$'}))?\s*$"""
+  )
+
+  // Etiquetas frecuentes al final de línea DESPUÉS del precio (IVA, disponibilidad, sufijos de unidad)
+  private val trailingTagSuffixRegex = Regex(
+    """(?i)(?:\s*(?:\([ge]\)|\+?\s*iva|iva\s*inc\.?|exento|gravado|disp\.?|disponible|agotado|sin\s+stock|c/?u|x\s*bto|/?bto|/?bulto|/?caja|/?unid\.?))+\s*$"""
+  )
+
+  // Columnas no monetarias que suelen aparecer a la derecha del precio en tablas PDF
+  private val trailingNonPriceColumnTokens = setOf(
+    "g", "e", "(g)", "(e)", "iva", "+iva", "exento", "gravado", "disp", "disp.", "disponible",
+    "agotado", "si", "no", "activo", "inactivo", "ok", "16%", "0%"
   )
 
   // Código/SKU típico al inicio: "ART-001", "1045", "P_204", "SKU123"
   private val leadingCodeRegex = Regex(
-    """^([A-Za-z]{0,5}[-_.]?\d{2,10}[A-Za-z0-9\-_.]*)\s+(.+)$"""
+    """^([A-Za-z]{0,5}[-_.]?\d{2,14}[A-Za-z0-9\-_.]*)\s+(.+)$"""
   )
 
   // Separador tabular dentro de PDFs (2+ espacios o tab)
@@ -27,8 +41,28 @@ object PdfTextProductExtractor {
   )
 
   private val headerOnlyWords = setOf(
-    "codigo", "sku", "producto", "descripcion", "detalle", "articulo", "precio", "unidad", "lista", "presentacion", "importe", "valor"
+    "codigo", "sku", "producto", "descripcion", "detalle", "articulo", "precio", "costo", "unidad", "lista", "presentacion", "importe", "valor", "iva", "bulto"
   )
+
+  fun detectPricingHints(rawText: String): Pair<MonedaCatalogo?, ModoIvaCatalogo?> {
+    if (rawText.isBlank()) return null to null
+    val vesHits = Regex("""(?i)\b(?:bs\.?[sd]?|ves|bol[ií]vares)\b""").findAll(rawText).count()
+    val usdHits = Regex("""(?i)(?:\$|usd|us\$|\bref\.?\s*\d)""").findAll(rawText).count()
+    val moneda = when {
+      vesHits > 0 && vesHits >= usdHits * 2 -> MonedaCatalogo.VES
+      usdHits > 0 -> MonedaCatalogo.USD
+      else -> null
+    }
+    val modoIva = when {
+      Regex("""(?i)iva\s+incluido|incluye\s+iva""").containsMatchIn(rawText) -> ModoIvaCatalogo.INCLUIDO
+      Regex("""(?i)\+\s*iva|m[aá]s\s+iva|precios?\s+sin\s+iva""").containsMatchIn(rawText) -> {
+        val hasTaxMarkers = Regex("""(?i)\([ge]\)|\bexento\b""").containsMatchIn(rawText)
+        if (hasTaxMarkers) ModoIvaCatalogo.SOLO_GRAVADOS else ModoIvaCatalogo.TODO_CATALOGO
+      }
+      else -> null
+    }
+    return moneda to modoIva
+  }
 
   fun extractFromText(rawText: String): List<ProductoImportado> {
     if (rawText.isBlank()) return emptyList()
@@ -76,16 +110,32 @@ object PdfTextProductExtractor {
   )
 
   private fun parseTabularLine(line: String): ParsedRow? {
-    val parts = line.split(columnSplitRegex).map { it.trim() }.filter { it.isNotEmpty() }
-    if (parts.size < 2) return null
+    val rawParts = line.split(columnSplitRegex).map { it.trim() }.filter { it.isNotEmpty() }
+    if (rawParts.size < 2) return null
 
     // Si casi todos los tokens son palabras de encabezado de tabla, descartar
-    val headerMatches = parts.count { TabularCatalogMapper.normalizeHeader(it) in headerOnlyWords }
+    val headerMatches = rawParts.count { TabularCatalogMapper.normalizeHeader(it) in headerOnlyWords }
     if (headerMatches >= 2) return null
 
-    // Comprobar si la última columna es precio
-    val lastPrice = PriceParser.parse(parts.last())
-    val remaining = if (lastPrice != null) parts.dropLast(1) else parts
+    // Descartar columnas de etiquetas al final (ej. "(G)", "(E)", "IVA", "Disp.")
+    val parts = rawParts.toMutableList()
+    while (parts.size > 2 && parts.last().lowercase() in trailingNonPriceColumnTokens) {
+      parts.removeAt(parts.lastIndex)
+    }
+
+    // Extraer precio(s) desde la derecha: soporta 1 columna de costo o 2 (costo bulto + costo unitario)
+    var lastPrice = parseColumnPrice(parts.last())
+    var dropCount = if (lastPrice != null) 1 else 0
+    if (lastPrice != null && parts.size >= 3) {
+      val prevColPrice = parseColumnPrice(parts[parts.size - 2])
+      if (prevColPrice != null && prevColPrice > 0.0) {
+        // Dos columnas de precio (ej. Costo Bulto $24.00 | Costo Unit. $1.00): priorizar el del bulto (mayor)
+        lastPrice = maxOf(lastPrice, prevColPrice)
+        dropCount = 2
+      }
+    }
+
+    val remaining = if (dropCount > 0) parts.dropLast(dropCount) else parts.toList()
     if (remaining.isEmpty()) return null
 
     return when (remaining.size) {
@@ -129,22 +179,44 @@ object PdfTextProductExtractor {
     }
   }
 
+  private fun parseColumnPrice(token: String): Double? {
+    val clean = token.replace(trailingTagSuffixRegex, "").trim()
+    if (clean.isEmpty()) return null
+    // Evitar confundir un código de barras largo con un precio
+    if (clean.all { it.isDigit() } && clean.length >= 7) return null
+    return PriceParser.parse(clean)?.takeIf { it > 0.0 }
+  }
+
   private fun parseFreeformLine(line: String): ParsedRow? {
-    val priceMatch = trailingPriceRegex.find(line)
+    val strippedLine = line.replace(trailingTagSuffixRegex, "").trim()
+    val priceMatch = trailingPriceRegex.find(strippedLine)
     if (priceMatch != null) {
       val priceToken = priceMatch.groupValues[1]
-      val parsedPrice = PriceParser.parse(priceToken)
+      val parsedPrice = PriceParser.parse(priceToken)?.takeIf { it > 0.0 }
       if (parsedPrice != null) {
-        val beforePrice = line.substring(0, priceMatch.range.first).trim().trimEnd('-', '.', ':', '|')
+        var beforePrice = strippedLine.substring(0, priceMatch.range.first).trim().trimEnd('-', '.', ':', '|', '/')
+        var resolvedPrice = parsedPrice
+        // Si venían dos precios juntos (ej. "$24.00 / $1.00 c/u"), conservar el costo del empaque (mayor)
+        val dualMatch = trailingPriceRegex.find(beforePrice)
+        if (dualMatch != null) {
+          val firstPrice = PriceParser.parse(dualMatch.groupValues[1])?.takeIf { it > 0.0 }
+          if (firstPrice != null) {
+            val beforeFirst = beforePrice.substring(0, dualMatch.range.first).trim().trimEnd('-', '.', ':', '|', '/')
+            if (beforeFirst.length >= 2 && beforeFirst.any { it.isLetter() }) {
+              resolvedPrice = maxOf(firstPrice, parsedPrice)
+              beforePrice = beforeFirst
+            }
+          }
+        }
         if (beforePrice.length >= 2 && beforePrice.any { it.isLetter() }) {
           val (code, name) = splitLeadingCode(beforePrice)
-          return ParsedRow(codigo = code, nombre = name, unidad = "", precio = parsedPrice)
+          return ParsedRow(codigo = code, nombre = name, unidad = "", precio = resolvedPrice)
         }
       }
     }
 
     // Fallback sin precio: solo aceptar si tiene código claro al inicio + descripción
-    val codeMatch = leadingCodeRegex.matchEntire(line)
+    val codeMatch = leadingCodeRegex.matchEntire(strippedLine)
     if (codeMatch != null) {
       val code = codeMatch.groupValues[1]
       val rest = codeMatch.groupValues[2].trim()

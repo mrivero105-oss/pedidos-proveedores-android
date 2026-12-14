@@ -456,6 +456,7 @@ class GeminiCatalogExtractor {
       .put("nombre", JSONObject().put("type", "STRING"))
       .put("unidad", JSONObject().put("type", "STRING"))
       .put("precio", JSONObject().put("type", "NUMBER").put("nullable", true))
+      .put("precioTexto", JSONObject().put("type", "STRING"))
       .put("categoria", JSONObject().put("type", "STRING"))
       .put("pagina", JSONObject().put("type", "INTEGER"))
 
@@ -503,9 +504,14 @@ class GeminiCatalogExtractor {
       4. "nombre": nombre comercial completo y limpio incluyendo marca/variante y gramaje/volumen (ej. "Café Amanecer 200g", "Arroz Tradicional Amanecer 900g"). Corrige errores tipográficos evidentes.
       5. "codigo": código de barras (EAN/UPC) o SKU sin espacios (si tiene prefijo repetido como "759 7595461000032", devuelve los 13 dígitos reales "7595461000032"). Si no existe código, usa "".
       6. "unidad": empaque de pedido al proveedor. Si indica unidades por bulto/caja y peso del bulto, usa formato "bulto x 24 u (21.6 kg)". Si es por unidad/caja simple, indícalo claro.
-      7. "precio": número decimal si la imagen muestra precio explícito; si NO hay precio visible, devuelve null.
-      8. "categoria": rubro o línea del producto (ej. "Café", "Arroz", "Enlatados", "Lácteos", "Bebidas", etc.).
-      9. "pagina": número entero exacto de la imagen/página donde aparece el producto (según la etiqueta "Página N" antes de cada imagen).
+      7. "precio": COSTO DE COMPRA AL PROVEEDOR (número decimal exacto, sin símbolo de moneda) para ese producto. Reglas críticas de costo:
+         - Extrae SIEMPRE el costo de compra al proveedor/mayorista (en $, USD, Ref., Bs., €) si aparece en la tabla o tarjeta.
+         - Si hay dos precios (costo por bulto/caja y costo por unidad), extrae el costo que corresponda al empaque de pedido en "unidad" (prioriza el costo del bulto/caja si se pide por bulto/caja).
+         - Si aparece un PVP sugerido al público junto al costo mayorista, ignora el PVP y extrae el costo mayorista.
+         - NUNCA pongas el gramaje, unidades por bulto ni código de barras como precio. Si realmente no hay costo visible, devuelve null.
+      8. "precioTexto": texto literal del costo tal cual figura en el catálogo (ej. "${'$'}24.50", "Ref. 18,00", "Bs. 950,00") o "" si no hay precio visible.
+      9. "categoria": rubro o línea del producto (ej. "Café", "Arroz", "Enlatados", "Lácteos", "Bebidas", etc.).
+      10. "pagina": número entero exacto de la imagen/página donde aparece el producto (según la etiqueta "Página N" antes de cada imagen).
     """.trimIndent()
 
     parts.put(JSONObject().put("text", prompt))
@@ -527,6 +533,7 @@ class GeminiCatalogExtractor {
       .put("nombre", JSONObject().put("type", "STRING"))
       .put("unidad", JSONObject().put("type", "STRING"))
       .put("precio", JSONObject().put("type", "NUMBER").put("nullable", true))
+      .put("precioTexto", JSONObject().put("type", "STRING"))
       .put("categoria", JSONObject().put("type", "STRING"))
       .put("pagina", JSONObject().put("type", "INTEGER"))
 

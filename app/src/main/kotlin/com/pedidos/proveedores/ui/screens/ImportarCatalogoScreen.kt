@@ -109,6 +109,7 @@ fun ImportarCatalogoScreen(
 ) {
   var editingItem by remember { mutableStateOf<ProductoImportado?>(null) }
   var searchingImageItem by remember { mutableStateOf<ProductoImportado?>(null) }
+  var onlyWithoutCost by remember { mutableStateOf(false) }
 
   Scaffold(
     topBar = {
@@ -453,6 +454,13 @@ fun ImportarCatalogoScreen(
             val missingPhotoCount = resultado.productos.count {
               it.seleccionado && ProductImageSearcher.needsIndividualPhoto(it.imagenRuta)
             }
+            val withCostCount = resultado.productos.count { it.precio != null }
+            val withoutCostCount = resultado.productos.size - withCostCount
+            val displayedProducts = if (onlyWithoutCost && withoutCostCount > 0) {
+              resultado.productos.filter { it.precio == null }
+            } else {
+              resultado.productos
+            }
             val isBatchHere = batchImageSearch.isRunning && batchImageSearch.forImportPreview
 
             item {
@@ -462,14 +470,29 @@ fun ImportarCatalogoScreen(
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                  Text(
-                    "Revisa los productos y sus fotos",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                  )
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      "Revisa productos, costos y fotos",
+                      style = MaterialTheme.typography.titleSmall,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                      text = "$withCostCount con costo · $withoutCostCount sin costo",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = if (withoutCostCount > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                      fontWeight = FontWeight.Medium,
+                    )
+                  }
                   TextButton(onClick = { onSelectAll(!allSelected) }) {
                     Text(if (allSelected) "Desmarcar todos" else "Marcar todos")
                   }
+                }
+                if (withoutCostCount > 0) {
+                  FilterChip(
+                    selected = onlyWithoutCost,
+                    onClick = { onlyWithoutCost = !onlyWithoutCost },
+                    label = { Text("Ver solo sin costo ($withoutCostCount)") },
+                  )
                 }
 
                 if (isBatchHere) {
@@ -536,7 +559,7 @@ fun ImportarCatalogoScreen(
               }
             }
 
-            items(resultado.productos, key = { it.tempId }) { item ->
+            items(displayedProducts, key = { it.tempId }) { item ->
               Card(
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -637,10 +660,18 @@ fun ImportarCatalogoScreen(
                     }
                     if (item.precio != null) {
                       Text(
-                        text = PriceParser.formatCurrency(item.precio),
+                        text = "Costo: ${PriceParser.formatCurrency(item.precio, state.moneda.simbolo)}",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
+                      )
+                    } else {
+                      Text(
+                        text = "Sin costo · Toca para asignar",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.clickable { editingItem = item },
                       )
                     }
                   }
