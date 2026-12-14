@@ -3,15 +3,25 @@ package com.pedidos.proveedores.domain.isaacpos
 import com.pedidos.proveedores.domain.model.IsaacPosProducto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Cliente REST de solo lectura hacia Supabase (PostgREST) para Isaac POS.
+ * Cliente REST hacia Supabase (PostgREST) para Isaac POS.
  * Enfoque 100% proveedores:
  * - Consulta `cloud_proveedores` (activos) para traer todos los proveedores de Isaac POS.
- * - Consulta `v_isaac_pos_productos_por_proveedor` filtrando `proveedor_nombre=not.is.null`
- *   para traer únicamente productos asociados a proveedores (sin categorías ni productos sueltos).
+ * - Consulta `v_isaac_pos_productos_por_proveedor` para traer tanto los productos vinculados
+ *   a proveedores como los productos aún "Sin proveedor" en Isaac POS (sin usar categorías como proveedores).
+ * - Sincroniza asignaciones producto -> proveedor hacia el servidor mediante la RPC controlada
+ *   `rpc_assign_products_to_provider` (principio de mínimo privilegio, sin tocar `cloud_productos`).
  * - Soporta tanto claves modernas `sb_publishable_...` como claves legacy `anon` JWT.
  */
 class IsaacPosClient {
@@ -22,6 +32,13 @@ class IsaacPosClient {
     val sourceLabel: String,
     val usedProviderView: Boolean,
   )
+
+  data class PushAssignmentResult(
+    val proveedorNombre: String,
+    val productosSincronizados: Int,
+  )
+
+  private val rpcJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
   suspend fun testConnection(
     supabaseUrl: String,
@@ -37,11 +54,11 @@ class IsaacPosClient {
         apiKey = key,
       )
       val viewResp = httpGet(
-        url = "$baseUrl/rest/v1/v_isaac_pos_productos_por_proveedor?select=producto_id&proveedor_nombre=not.is.null&limit=1",
+        url = "$baseUrl/rest/v1/v_isaac_pos_productos_por_proveedor?select=producto_id&limit=1",
         apiKey = key,
       )
       if (provResp.status in 200..299 && viewResp.status in 200..299) {
-        return@runCatching "Conexión exitosa (solo proveedores de Isaac POS activos)"
+        return@runCatching "Conexión exitosa con Isaac POS (proveedores y productos sin proveedor)"
       }
 
       val errResp = if (provResp.status !in 200..299) provResp else viewResp
@@ -74,26 +91,84 @@ class IsaacPosClient {
       emptyList()
     }
 
-    // 2. Traer únicamente los productos vinculados a un proveedor real (sin categorías ni sueltos)
-    onProgress(0, "Descargando productos de ${remoteProviders.size} proveedor(es)...")
-    val providerProducts = fetchPaginated(
+    // 2. Traer todos los productos reales de Isaac POS (con proveedor y sin proveedor)
+    onProgress(0, "Descargando productos de Isaac POS (${remoteProviders.size} prov. + sin proveedor)...")
+    val allProducts = fetchPaginated(
       baseUrl = baseUrl,
-      resourcePath = "v_isaac_pos_productos_por_proveedor?select=*&proveedor_nombre=not.is.null&order=proveedor_nombre.asc,producto_nombre.asc",
+      resourcePath = "v_isaac_pos_productos_por_proveedor?select=*&order=proveedor_nombre.asc.nullslast,producto_nombre.asc",
       apiKey = key,
       defaultLowStock = defaultLowStock,
       onProgress = onProgress,
-    )?.filter { it.proveedorNombreRemoto.isNotBlank() }
+    )
 
-    if (providerProducts != null) {
+    if (allProducts != null) {
       return@withContext FetchResult(
-        productos = providerProducts,
+        productos = allProducts,
         proveedores = remoteProviders,
-        sourceLabel = "cloud_proveedores + v_isaac_pos_productos_por_proveedor",
+        sourceLabel = "cloud_proveedores + v_isaac_pos_productos_por_proveedor (todos)",
         usedProviderView = true,
       )
     }
 
     error("No se encontró la vista de proveedores en Supabase. Aplica el script SQL de proveedores de Isaac POS.")
+  }
+
+  suspend fun pushProviderAssignment(
+    supabaseUrl: String,
+    apiKey: String,
+    proveedorNombre: String,
+    productoIds: List<String>,
+    telefonoWhatsApp: String = "",
+    notas: String = "",
+    unidadPedido: String? = null,
+    costoUnitario: Double? = null,
+    replaceExisting: Boolean = true,
+  ): Result<PushAssignmentResult> = withContext(Dispatchers.IO) {
+    runCatching {
+      val baseUrl = validateBaseUrl(supabaseUrl)
+      val key = apiKey.trim()
+      require(key.isNotEmpty()) { "Configura tu clave Publishable o Anon de Supabase." }
+      val cleanProv = proveedorNombre.trim()
+      require(cleanProv.isNotEmpty()) { "El nombre del proveedor está vacío." }
+      val cleanIds = productoIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+      require(cleanIds.isNotEmpty()) { "No hay productos de Isaac POS para sincronizar." }
+
+      var totalSynced = 0
+      for (chunk in cleanIds.chunked(200)) {
+        val payload = buildJsonObject {
+          put("p_proveedor_nombre", cleanProv)
+          put("p_telefono_whatsapp", telefonoWhatsApp.trim())
+          put("p_notas", notas.trim())
+          putJsonArray("p_producto_ids") {
+            chunk.forEach { add(it) }
+          }
+          if (!unidadPedido.isNullOrBlank()) put("p_unidad_pedido", unidadPedido.trim())
+          if (costoUnitario != null && costoUnitario >= 0.0) put("p_costo_unitario", costoUnitario)
+          put("p_replace_existing", replaceExisting)
+        }.toString()
+
+        val resp = httpPostJson(
+          url = "$baseUrl/rest/v1/rpc/rpc_assign_products_to_provider",
+          apiKey = key,
+          jsonBody = payload,
+        )
+        if (resp.status == 404) {
+          error("Falta aplicar el script supabase/003_sync_asignaciones_proveedores.sql en Supabase para guardar en el servidor.")
+        }
+        if (resp.status !in 200..299) {
+          error(buildHttpErrorMessage(resp.status, resp.body))
+        }
+        val assigned = runCatching {
+          rpcJson.parseToJsonElement(resp.body).jsonObject["productos_asignados"]?.jsonPrimitive?.intOrNull
+        }.getOrNull() ?: chunk.size
+        totalSynced += assigned
+      }
+
+      PushAssignmentResult(
+        proveedorNombre = cleanProv,
+        productosSincronizados = totalSynced,
+      )
+    }
   }
 
   /**
@@ -167,6 +242,34 @@ class IsaacPosClient {
       }
     }
     return try {
+      val status = conn.responseCode
+      val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+      val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+      HttpResp(status = status, body = body)
+    } finally {
+      conn.disconnect()
+    }
+  }
+
+  private fun httpPostJson(
+    url: String,
+    apiKey: String,
+    jsonBody: String,
+  ): HttpResp {
+    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      connectTimeout = 15_000
+      readTimeout = 30_000
+      doOutput = true
+      setRequestProperty("apikey", apiKey)
+      if (apiKey.startsWith("eyJ")) {
+        setRequestProperty("Authorization", "Bearer $apiKey")
+      }
+      setRequestProperty("Accept", "application/json")
+      setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+    }
+    return try {
+      conn.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(jsonBody) }
       val status = conn.responseCode
       val stream = if (status in 200..299) conn.inputStream else conn.errorStream
       val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()

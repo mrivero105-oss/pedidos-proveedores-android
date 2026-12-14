@@ -21,9 +21,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storefront
@@ -37,6 +39,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,11 +72,14 @@ import com.pedidos.proveedores.domain.model.ProveedorResumen
 import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.IsaacPosSyncUiState
 import com.pedidos.proveedores.ui.components.ProveedorFormDialog
+import com.pedidos.proveedores.ui.theme.LowStockAmber
 import com.pedidos.proveedores.ui.theme.providerAvatarColor
 import com.pedidos.proveedores.ui.theme.providerInitials
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private const val FILTER_SIN_PROVEEDOR = "__SIN_PROVEEDOR__"
 
 private enum class PosStockFilter(val label: String) {
   TODOS("Todo stock"),
@@ -87,6 +93,7 @@ private data class PosProviderGroup(
   val phone: String,
   val items: List<IsaacPosProducto>,
   val withStockCount: Int,
+  val isUnassignedGroup: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,8 +108,9 @@ fun IsaacPosSyncScreen(
   onSaveSettings: (url: String, apiKey: String, lowStock: Double) -> Unit,
   onTestConnection: (url: String, apiKey: String) -> Unit,
   onSyncNow: () -> Unit,
-  onAssignToProveedor: (proveedorId: Long, products: List<IsaacPosProducto>) -> Unit,
-  onCreateProveedorAndAssign: (proveedor: Proveedor, products: List<IsaacPosProducto>) -> Unit,
+  onSyncLocalAssignmentsToServer: () -> Unit = {},
+  onAssignToProveedor: (proveedorId: Long, products: List<IsaacPosProducto>, syncToServer: Boolean) -> Unit,
+  onCreateProveedorAndAssign: (proveedor: Proveedor, products: List<IsaacPosProducto>, syncToServer: Boolean) -> Unit,
 ) {
   var showConfigDialog by remember { mutableStateOf(!settings.isConfigured) }
   var searchQuery by remember { mutableStateOf("") }
@@ -111,6 +119,7 @@ fun IsaacPosSyncScreen(
   var selectedPosIds by remember { mutableStateOf<Set<String>>(emptySet()) }
   var showAssignDialog by remember { mutableStateOf(false) }
   var showCreateProviderDialog by remember { mutableStateOf(false) }
+  var syncAssignmentsToServer by remember(settings.isConfigured) { mutableStateOf(settings.isConfigured) }
 
   // Mapa de productos POS ya vinculados a algún proveedor local
   val providerNameByPosId = remember(localProductos, localProveedores) {
@@ -130,18 +139,26 @@ fun IsaacPosSyncScreen(
       .associate { it.proveedor.nombre.trim().lowercase() to it.proveedor.telefonoWhatsApp.trim() }
   }
 
-  // Solo productos pertenecientes a algún proveedor (cero categorías sueltas sin proveedor)
-  val providerProductsOnly = remember(posProducts, providerNameByPosId) {
-    posProducts.filter { item ->
-      providerNameByPosId.containsKey(item.productoId) || item.proveedorNombreRemoto.isNotBlank()
+  // Todos los productos reales de Isaac POS (con proveedor Y sin proveedor, nunca categorías como proveedor)
+  val unassignedProductsCount = remember(posProducts, providerNameByPosId) {
+    posProducts.count { item ->
+      !providerNameByPosId.containsKey(item.productoId) && item.proveedorNombreRemoto.isBlank()
     }
   }
 
-  val totalWithStock = remember(providerProductsOnly) { providerProductsOnly.count { it.stockActual > 0.0 } }
+  // Productos que ya organizaste localmente en tu teléfono pero en el servidor Isaac POS todavía difieren o están sin proveedor
+  val pendingServerPushCount = remember(posProducts, providerNameByPosId) {
+    posProducts.count { item ->
+      val localProv = providerNameByPosId[item.productoId] ?: return@count false
+      !item.proveedorNombreRemoto.trim().equals(localProv.trim(), ignoreCase = true)
+    }
+  }
+
+  val totalWithStock = remember(posProducts) { posProducts.count { it.stockActual > 0.0 } }
 
   // Lista de proveedores detectados para filtro directo en chips
-  val detectedProviders = remember(providerProductsOnly, providerNameByPosId) {
-    providerProductsOnly
+  val detectedProviders = remember(posProducts, providerNameByPosId) {
+    posProducts
       .mapNotNull { item ->
         providerNameByPosId[item.productoId] ?: item.proveedorNombreRemoto.takeIf { it.isNotBlank() }
       }
@@ -153,17 +170,20 @@ fun IsaacPosSyncScreen(
   }
 
   val filtered = remember(
-    providerProductsOnly,
+    posProducts,
     searchQuery,
     stockFilter,
     selectedProviderFilter,
     providerNameByPosId,
     settings.lowStockThreshold,
   ) {
-    providerProductsOnly.filter { item ->
+    posProducts.filter { item ->
       val assignedProv = providerNameByPosId[item.productoId] ?: item.proveedorNombreRemoto.takeIf { it.isNotBlank() }
-      val matchesProviderChip = selectedProviderFilter == null ||
-        (assignedProv != null && assignedProv.equals(selectedProviderFilter, ignoreCase = true))
+      val matchesProviderChip = when (selectedProviderFilter) {
+        null -> true
+        FILTER_SIN_PROVEEDOR -> assignedProv == null
+        else -> assignedProv != null && assignedProv.equals(selectedProviderFilter, ignoreCase = true)
+      }
 
       val matchesStock = when (stockFilter) {
         PosStockFilter.TODOS -> true
@@ -182,32 +202,62 @@ fun IsaacPosSyncScreen(
     }
   }
 
-  // Agrupación visual 100% por proveedor A-Z
+  // Agrupación visual 100% por proveedor (con grupo dedicado arriba para "Sin proveedor en Isaac POS" si existen)
   val groupedByProvider = remember(filtered, providerNameByPosId, providerPhoneByNameLower) {
-    filtered
-      .groupBy { item ->
-        providerNameByPosId[item.productoId] ?: item.proveedorNombreRemoto.trim()
+    val unassigned = mutableListOf<IsaacPosProducto>()
+    val byProv = linkedMapOf<String, MutableList<IsaacPosProducto>>()
+
+    for (item in filtered) {
+      val assigned = providerNameByPosId[item.productoId] ?: item.proveedorNombreRemoto.trim().takeIf { it.isNotBlank() }
+      if (assigned == null) {
+        unassigned.add(item)
+      } else {
+        byProv.getOrPut(assigned) { mutableListOf() }.add(item)
       }
-      .entries
+    }
+
+    val groups = mutableListOf<PosProviderGroup>()
+    if (unassigned.isNotEmpty()) {
+      val sortedUnassigned = unassigned.sortedWith(
+        compareByDescending<IsaacPosProducto> { it.stockActual > 0.0 }
+          .thenBy { it.nombre.lowercase() }
+      )
+      groups.add(
+        PosProviderGroup(
+          providerName = "Sin proveedor en Isaac POS",
+          phone = "",
+          items = sortedUnassigned,
+          withStockCount = unassigned.count { it.stockActual > 0.0 },
+          isUnassignedGroup = true,
+        )
+      )
+    }
+
+    byProv.entries
       .sortedBy { it.key.lowercase() }
-      .map { (provName, items) ->
+      .forEach { (provName, items) ->
         val sortedItems = items.sortedWith(
           compareByDescending<IsaacPosProducto> { it.stockActual > 0.0 }
             .thenBy { it.nombre.lowercase() }
         )
         val phone = providerPhoneByNameLower[provName.lowercase()]
           ?: items.firstOrNull { it.proveedorTelefonoRemoto.isNotBlank() }?.proveedorTelefonoRemoto.orEmpty()
-        PosProviderGroup(
-          providerName = provName,
-          phone = phone,
-          items = sortedItems,
-          withStockCount = items.count { it.stockActual > 0.0 },
+        groups.add(
+          PosProviderGroup(
+            providerName = provName,
+            phone = phone,
+            items = sortedItems,
+            withStockCount = items.count { it.stockActual > 0.0 },
+            isUnassignedGroup = false,
+          )
         )
       }
+
+    groups
   }
 
-  val selectedItems = remember(providerProductsOnly, selectedPosIds) {
-    providerProductsOnly.filter { it.productoId in selectedPosIds }
+  val selectedItems = remember(posProducts, selectedPosIds) {
+    posProducts.filter { it.productoId in selectedPosIds }
   }
 
   Scaffold(
@@ -283,13 +333,13 @@ fun IsaacPosSyncScreen(
           ) {
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = if (providerProductsOnly.isEmpty()) "Conecta tus proveedores de Isaac POS"
-                else "${detectedProviders.size} proveedores · ${providerProductsOnly.size} productos",
+                text = if (posProducts.isEmpty()) "Conecta tu servidor Isaac POS"
+                else "${detectedProviders.size} prov. · ${posProducts.size} prod.${if (unassignedProductsCount > 0) " ($unassignedProductsCount sin prov.)" else ""}",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
               )
               Text(
-                text = if (providerProductsOnly.isEmpty()) "Última sync: $lastSyncText"
+                text = if (posProducts.isEmpty()) "Última sync: $lastSyncText"
                 else "$totalWithStock con stock · Sync: $lastSyncText",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -326,8 +376,9 @@ fun IsaacPosSyncScreen(
             is IsaacPosSyncUiState.LastResult -> {
               val s = syncState.summary
               val summaryParts = buildList {
-                if (s.proveedoresNuevosDesdeSupabase > 0) add("Proveedores nuevos: ${s.proveedoresNuevosDesdeSupabase}")
+                if (s.proveedoresNuevosDesdeSupabase > 0) add("Prov. nuevos: ${s.proveedoresNuevosDesdeSupabase}")
                 if (s.productosNuevosDesdeSupabase > 0) add("Importados: ${s.productosNuevosDesdeSupabase}")
+                if (s.sinProveedorAsignado > 0) add("Sin proveedor: ${s.sinProveedorAsignado}")
                 add("Actualizados: ${s.productosActualizadosLocales}")
                 add("Bajo stock: ${s.enBajoStock}")
               }.joinToString(" · ")
@@ -346,10 +397,26 @@ fun IsaacPosSyncScreen(
             }
             IsaacPosSyncUiState.Idle -> Unit
           }
+
+          if (pendingServerPushCount > 0 && settings.isConfigured) {
+            FilledTonalButton(
+              onClick = onSyncLocalAssignmentsToServer,
+              enabled = syncState !is IsaacPosSyncUiState.Syncing,
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(17.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = "Subir $pendingServerPushCount asignación(es) al servidor Isaac POS",
+                style = MaterialTheme.typography.labelMedium,
+              )
+            }
+          }
         }
       }
 
-      if (providerProductsOnly.isEmpty()) {
+      if (posProducts.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
           Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -363,12 +430,12 @@ fun IsaacPosSyncScreen(
               tint = MaterialTheme.colorScheme.primary,
             )
             Text(
-              "Aún no has sincronizado proveedores de Isaac POS",
+              "Aún no has sincronizado Isaac POS",
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
             )
             Text(
-              "Configura la clave Publishable de tu proyecto Supabase y pulsa Sincronizar para traer únicamente tus proveedores activos y sus productos (sin categorías sueltas).",
+              "Configura la clave Publishable de Supabase y pulsa Sincronizar para traer tus proveedores activos y también los productos sin proveedor para organizarlos y sincronizarlos de vuelta.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -416,35 +483,52 @@ fun IsaacPosSyncScreen(
           }
         }
 
-        // Fila 2: Chips de proveedores de Isaac POS (sin categorías de productos)
-        if (detectedProviders.isNotEmpty()) {
-          LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(top = 4.dp),
-          ) {
+        // Fila 2: Chips de Sin proveedor + proveedores de Isaac POS (sin categorías de productos)
+        LazyRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.padding(top = 4.dp),
+        ) {
+          item {
+            FilterChip(
+              selected = selectedProviderFilter == null,
+              onClick = { selectedProviderFilter = null },
+              leadingIcon = { Icon(Icons.Rounded.Storefront, contentDescription = null, modifier = Modifier.size(16.dp)) },
+              label = { Text("Todos (${posProducts.size})") },
+            )
+          }
+          if (unassignedProductsCount > 0 || selectedProviderFilter == FILTER_SIN_PROVEEDOR) {
             item {
               FilterChip(
-                selected = selectedProviderFilter == null,
-                onClick = { selectedProviderFilter = null },
-                leadingIcon = { Icon(Icons.Rounded.Storefront, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Todos prov. (${detectedProviders.size})") },
-              )
-            }
-            items(detectedProviders) { (provName, count) ->
-              FilterChip(
-                selected = selectedProviderFilter.equals(provName, ignoreCase = true),
+                selected = selectedProviderFilter == FILTER_SIN_PROVEEDOR,
                 onClick = {
-                  selectedProviderFilter = if (selectedProviderFilter.equals(provName, ignoreCase = true)) null else provName
+                  selectedProviderFilter = if (selectedProviderFilter == FILTER_SIN_PROVEEDOR) null else FILTER_SIN_PROVEEDOR
                 },
-                label = {
-                  Text(
-                    text = "$provName ($count)",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                leadingIcon = {
+                  Icon(
+                    Icons.AutoMirrored.Rounded.HelpOutline,
+                    contentDescription = null,
+                    tint = LowStockAmber,
+                    modifier = Modifier.size(16.dp),
                   )
                 },
+                label = { Text("Sin proveedor ($unassignedProductsCount)") },
               )
             }
+          }
+          items(detectedProviders) { (provName, count) ->
+            FilterChip(
+              selected = selectedProviderFilter.equals(provName, ignoreCase = true),
+              onClick = {
+                selectedProviderFilter = if (selectedProviderFilter.equals(provName, ignoreCase = true)) null else provName
+              },
+              label = {
+                Text(
+                  text = "$provName ($count)",
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              },
+            )
           }
         }
 
@@ -483,7 +567,7 @@ fun IsaacPosSyncScreen(
             item(key = "header_${group.providerName}") {
               val groupIds = group.items.map { it.productoId }.toSet()
               val allGroupSelected = groupIds.isNotEmpty() && groupIds.all { it in selectedPosIds }
-              val groupAccent = providerAvatarColor(group.providerName)
+              val groupAccent = if (group.isUnassignedGroup) LowStockAmber else providerAvatarColor(group.providerName)
               Surface(
                 color = groupAccent.copy(alpha = 0.11f),
                 border = BorderStroke(1.dp, groupAccent.copy(alpha = 0.28f)),
@@ -511,7 +595,7 @@ fun IsaacPosSyncScreen(
                     ) {
                       Box(contentAlignment = Alignment.Center) {
                         Text(
-                          text = providerInitials(group.providerName),
+                          text = if (group.isUnassignedGroup) "?" else providerInitials(group.providerName),
                           style = MaterialTheme.typography.labelSmall,
                           fontWeight = FontWeight.Bold,
                           color = groupAccent,
@@ -647,6 +731,37 @@ fun IsaacPosSyncScreen(
       title = { Text("Asignar ${selectedItems.size} producto(s) a...") },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          if (settings.isConfigured) {
+            Surface(
+              color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+              shape = RoundedCornerShape(10.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable { syncAssignmentsToServer = !syncAssignmentsToServer },
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Checkbox(
+                  checked = syncAssignmentsToServer,
+                  onCheckedChange = { syncAssignmentsToServer = it },
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Guardar también en servidor Isaac POS",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                  Text(
+                    text = "Sincroniza el proveedor en Supabase para mantener organizado tu POS.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            }
+          }
           if (localProveedores.isEmpty()) {
             Text(
               "Todavía no tienes proveedores creados. Crea uno ahora para asignarle estos productos.",
@@ -667,7 +782,7 @@ fun IsaacPosSyncScreen(
                     .fillMaxWidth()
                     .clickable {
                       showAssignDialog = false
-                      onAssignToProveedor(resumen.proveedor.id, selectedItems)
+                      onAssignToProveedor(resumen.proveedor.id, selectedItems, syncAssignmentsToServer)
                       selectedPosIds = emptySet()
                     },
                 ) {
@@ -707,7 +822,7 @@ fun IsaacPosSyncScreen(
       onDismiss = { showCreateProviderDialog = false },
       onSave = { prov ->
         showCreateProviderDialog = false
-        onCreateProveedorAndAssign(prov, selectedItems)
+        onCreateProveedorAndAssign(prov, selectedItems, syncAssignmentsToServer)
         selectedPosIds = emptySet()
       },
     )
@@ -753,7 +868,7 @@ private fun IsaacPosConfigDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-          text = "Conexión de solo lectura mediante clave Publishable o Anon (nunca uses la clave service_role en el teléfono).",
+          text = "Conexión segura con clave Publishable o Anon (nunca uses service_role en el teléfono). Permite leer proveedores/productos sin proveedor y subir asignaciones vía RPC controlada.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

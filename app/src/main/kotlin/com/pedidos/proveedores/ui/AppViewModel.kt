@@ -376,7 +376,8 @@ class AppViewModel(
         _isaacPosState.value = IsaacPosSyncUiState.LastResult(summary, fetched.sourceLabel)
         if (!silent) {
           val provCount = fetched.proveedores.size
-          showMessage("Proveedores sincronizados: $provCount proveedor(es) · ${summary.totalDescargados} productos")
+          val unlinkedHint = if (summary.sinProveedorAsignado > 0) " · ${summary.sinProveedorAsignado} sin proveedor" else ""
+          showMessage("Isaac POS sincronizado: $provCount prov. · ${summary.totalDescargados} prod.$unlinkedHint")
         }
       } catch (e: Exception) {
         if (!silent) {
@@ -388,18 +389,146 @@ class AppViewModel(
     }
   }
 
-  fun assignIsaacPosProductsToProveedor(proveedorId: Long, items: List<IsaacPosProducto>) {
+  fun assignIsaacPosProductsToProveedor(
+    proveedorId: Long,
+    items: List<IsaacPosProducto>,
+    syncToServer: Boolean = true,
+  ) {
     viewModelScope.launch {
       val count = repository.assignIsaacPosProductsToProveedor(proveedorId, items)
-      showMessage("$count producto(s) de Isaac POS asignados al proveedor")
+      val prov = proveedoresResumen.value.firstOrNull { it.proveedor.id == proveedorId }?.proveedor
+      val cfg = isaacPosSettingsStore.settings.value
+      if (syncToServer && cfg.isConfigured && prov != null && items.isNotEmpty()) {
+        val pushRes = isaacPosClient.pushProviderAssignment(
+          supabaseUrl = cfg.supabaseUrl,
+          apiKey = cfg.publishableKey,
+          proveedorNombre = prov.nombre,
+          productoIds = items.map { it.productoId },
+          telefonoWhatsApp = prov.telefonoWhatsApp,
+          notas = prov.notas,
+        )
+        pushRes.onSuccess { res ->
+          repository.updateIsaacPosCacheProvider(
+            productoIds = items.map { it.productoId },
+            proveedorNombre = prov.nombre,
+            proveedorTelefono = prov.telefonoWhatsApp,
+          )
+          showMessage("$count producto(s) asignados a ${prov.nombre} y sincronizados con Isaac POS (${res.productosSincronizados})")
+        }.onFailure { err ->
+          showMessage("$count producto(s) guardados localmente. Servidor: ${err.localizedMessage ?: "sin respuesta"}")
+        }
+      } else {
+        showMessage("$count producto(s) de Isaac POS asignados al proveedor")
+      }
     }
   }
 
-  fun createProveedorAndAssignIsaacPos(proveedor: Proveedor, items: List<IsaacPosProducto>) {
+  fun createProveedorAndAssignIsaacPos(
+    proveedor: Proveedor,
+    items: List<IsaacPosProducto>,
+    syncToServer: Boolean = true,
+  ) {
     viewModelScope.launch {
       val provId = repository.saveProveedor(proveedor)
       val count = repository.assignIsaacPosProductsToProveedor(provId, items)
-      showMessage("Proveedor \"${proveedor.nombre}\" creado con $count producto(s) de Isaac POS")
+      val cfg = isaacPosSettingsStore.settings.value
+      if (syncToServer && cfg.isConfigured && items.isNotEmpty()) {
+        val pushRes = isaacPosClient.pushProviderAssignment(
+          supabaseUrl = cfg.supabaseUrl,
+          apiKey = cfg.publishableKey,
+          proveedorNombre = proveedor.nombre,
+          productoIds = items.map { it.productoId },
+          telefonoWhatsApp = proveedor.telefonoWhatsApp,
+          notas = proveedor.notas,
+        )
+        pushRes.onSuccess { res ->
+          repository.updateIsaacPosCacheProvider(
+            productoIds = items.map { it.productoId },
+            proveedorNombre = proveedor.nombre,
+            proveedorTelefono = proveedor.telefonoWhatsApp,
+          )
+          showMessage("Proveedor \"${proveedor.nombre}\" creado y sincronizado con Isaac POS (${res.productosSincronizados} prod.)")
+        }.onFailure { err ->
+          showMessage("Proveedor \"${proveedor.nombre}\" creado localmente ($count prod.). Servidor: ${err.localizedMessage ?: "pendiente"}")
+        }
+      } else {
+        showMessage("Proveedor \"${proveedor.nombre}\" creado con $count producto(s) de Isaac POS")
+      }
+    }
+  }
+
+  fun syncLocalAssignmentsToServer() {
+    val cfg = isaacPosSettingsStore.settings.value
+    if (!cfg.isConfigured) {
+      showMessage("Configura primero tu conexión Supabase de Isaac POS")
+      return
+    }
+    if (_isaacPosState.value is IsaacPosSyncUiState.Syncing) return
+
+    viewModelScope.launch {
+      val provById = proveedoresResumen.value.associate { it.proveedor.id to it.proveedor }
+      val cacheByPosId = isaacPosProductos.value.associateBy { it.productoId }
+
+      // Agrupar productos locales vinculados a Isaac POS cuyo proveedor local difiere del servidor
+      val pendingByProvId = linkedMapOf<Long, MutableList<String>>()
+      for (prod in productos.value) {
+        val posId = prod.isaacPosId?.takeIf { it.isNotBlank() } ?: continue
+        val prov = provById[prod.proveedorId] ?: continue
+        val cached = cacheByPosId[posId] ?: continue
+        val remoteProv = cached.proveedorNombreRemoto.trim()
+        if (!remoteProv.equals(prov.nombre.trim(), ignoreCase = true)) {
+          pendingByProvId.getOrPut(prov.id) { mutableListOf() }.add(posId)
+        }
+      }
+
+      if (pendingByProvId.isEmpty()) {
+        showMessage("Todas tus asignaciones locales ya están sincronizadas con Isaac POS")
+        return@launch
+      }
+
+      val totalItems = pendingByProvId.values.sumOf { it.distinct().size }
+      _isaacPosState.value = IsaacPosSyncUiState.Syncing(0, "Subiendo $totalItems asignación(es) al servidor Isaac POS...")
+
+      var syncedTotal = 0
+      var syncedProviders = 0
+      var lastError: String? = null
+
+      for ((provId, rawIds) in pendingByProvId) {
+        val prov = provById[provId] ?: continue
+        val uniqueIds = rawIds.distinct()
+        _isaacPosState.value = IsaacPosSyncUiState.Syncing(
+          syncedTotal,
+          "Sincronizando ${prov.nombre} (${uniqueIds.size} prod.)...",
+        )
+        val res = isaacPosClient.pushProviderAssignment(
+          supabaseUrl = cfg.supabaseUrl,
+          apiKey = cfg.publishableKey,
+          proveedorNombre = prov.nombre,
+          productoIds = uniqueIds,
+          telefonoWhatsApp = prov.telefonoWhatsApp,
+          notas = prov.notas,
+        )
+        res.onSuccess { ok ->
+          syncedTotal += ok.productosSincronizados
+          syncedProviders++
+          repository.updateIsaacPosCacheProvider(
+            productoIds = uniqueIds,
+            proveedorNombre = prov.nombre,
+            proveedorTelefono = prov.telefonoWhatsApp,
+          )
+        }.onFailure { err ->
+          lastError = err.localizedMessage ?: "Error al subir asignaciones"
+        }
+      }
+
+      if (lastError != null && syncedTotal == 0) {
+        _isaacPosState.value = IsaacPosSyncUiState.Error(lastError)
+        showMessage(lastError)
+      } else {
+        _isaacPosState.value = IsaacPosSyncUiState.Idle
+        val suffix = if (lastError != null) " (con avisos: $lastError)" else ""
+        showMessage("Sincronizadas $syncedTotal asignación(es) en $syncedProviders proveedor(es) en Isaac POS$suffix")
+      }
     }
   }
 
@@ -407,10 +536,30 @@ class AppViewModel(
     if (links.isEmpty()) return
     viewModelScope.launch {
       val count = repository.reconcileCatalogLinks(proveedorId, links)
-      showMessage(
-        if (count == 1) "1 producto conciliado con tu base de datos Isaac POS"
-        else "$count productos conciliados con tu base de datos Isaac POS"
-      )
+      val prov = proveedoresResumen.value.firstOrNull { it.proveedor.id == proveedorId }?.proveedor
+      val cfg = isaacPosSettingsStore.settings.value
+      var syncedRemote = 0
+      if (cfg.isConfigured && prov != null) {
+        val posIds = links.map { it.posProduct.productoId }.distinct()
+        val pushRes = isaacPosClient.pushProviderAssignment(
+          supabaseUrl = cfg.supabaseUrl,
+          apiKey = cfg.publishableKey,
+          proveedorNombre = prov.nombre,
+          productoIds = posIds,
+          telefonoWhatsApp = prov.telefonoWhatsApp,
+          notas = prov.notas,
+        )
+        if (pushRes.isSuccess) {
+          syncedRemote = pushRes.getOrThrow().productosSincronizados
+          repository.updateIsaacPosCacheProvider(
+            productoIds = posIds,
+            proveedorNombre = prov.nombre,
+            proveedorTelefono = prov.telefonoWhatsApp,
+          )
+        }
+      }
+      val baseMsg = if (count == 1) "1 producto conciliado con Isaac POS" else "$count productos conciliados con Isaac POS"
+      showMessage(if (syncedRemote > 0) "$baseMsg y actualizado en servidor" else baseMsg)
     }
   }
 

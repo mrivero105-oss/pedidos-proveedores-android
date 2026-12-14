@@ -98,6 +98,12 @@ interface PedidosRepository {
     posProducts: List<IsaacPosProducto>,
   ): Int
 
+  suspend fun updateIsaacPosCacheProvider(
+    productoIds: List<String>,
+    proveedorNombre: String,
+    proveedorTelefono: String = "",
+  )
+
   suspend fun reconcileCatalogLinks(
     proveedorId: Long,
     links: List<CatalogReconciliationLink>,
@@ -740,10 +746,9 @@ class SqlitePedidosRepository(
       val db = dbHelper.writableDatabase
       val existingProviders = loadProveedoresBasic(db)
       val existingProducts = loadProductos(db)
-      val providerProducts = remoteProducts.filter { it.proveedorNombreRemoto.isNotBlank() }
 
       val plan = IsaacPosSyncMatcher.computeSyncPlan(
-        remoteProducts = providerProducts,
+        remoteProducts = remoteProducts,
         localProveedores = existingProviders,
         localProductos = existingProducts,
         remoteProviders = remoteProviders,
@@ -751,7 +756,7 @@ class SqlitePedidosRepository(
 
       db.beginTransaction()
       try {
-        // 1. Reemplazar caché offline de Isaac POS usando SQLiteStatement precompilado (5x-8x más rápido)
+        // 1. Reemplazar caché offline de Isaac POS (incluye con proveedor y sin proveedor para poder organizarlos)
         db.delete("isaac_pos_cache", null, null)
         val cacheStmt = db.compileStatement(
           """
@@ -763,7 +768,7 @@ class SqlitePedidosRepository(
           """.trimIndent()
         )
         try {
-          for (pos in providerProducts) {
+          for (pos in remoteProducts) {
             cacheStmt.clearBindings()
             cacheStmt.bindString(1, pos.productoId)
             cacheStmt.bindString(2, pos.sucursalId)
@@ -897,6 +902,30 @@ class SqlitePedidosRepository(
 
     reloadSync()
     addedOrUpdated
+  }
+
+  override suspend fun updateIsaacPosCacheProvider(
+    productoIds: List<String>,
+    proveedorNombre: String,
+    proveedorTelefono: String,
+  ) = withContext(Dispatchers.IO) {
+    val cleanIds = productoIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (cleanIds.isEmpty()) return@withContext
+    val db = dbHelper.writableDatabase
+    val cv = ContentValues().apply {
+      put("proveedor_nombre_remoto", proveedorNombre.trim())
+      if (proveedorTelefono.isNotBlank()) put("proveedor_telefono_remoto", proveedorTelefono.trim())
+    }
+    db.beginTransaction()
+    try {
+      for (pid in cleanIds) {
+        db.update("isaac_pos_cache", cv, "producto_id = ?", arrayOf(pid))
+      }
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
+    reloadTables(isaacPos = true)
   }
 
   override suspend fun reconcileCatalogLinks(

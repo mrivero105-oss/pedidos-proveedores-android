@@ -37,6 +37,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -849,6 +850,272 @@ def push_via_rest(
     )
 
 
+def fetch_supabase_provider_assignments() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    supabase_url = os.environ.get("SUPABASE_URL", "").strip()
+    service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not supabase_url or not service_key or service_key.startswith("PEGA_AQUI"):
+        raise RuntimeError(
+            "Para bajar asignaciones desde Supabase configura SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY en tools/.env."
+        )
+
+    provs = supabase_rest_request(
+        supabase_url,
+        service_key,
+        "GET",
+        "cloud_proveedores?select=id,nombre,telefono_whatsapp,notas,activo&activo=eq.true",
+    ) or []
+
+    rels: list[dict[str, Any]] = []
+    offset = 0
+    while offset < 25_000:
+        page = supabase_rest_request(
+            supabase_url,
+            service_key,
+            "GET",
+            "cloud_producto_proveedor?select=producto_id,proveedor_id,es_principal",
+            extra_headers={"Range-Unit": "items", "Range": f"{offset}-{offset + 999}"},
+        ) or []
+        rels.extend(page)
+        if len(page) < 1000:
+            break
+        offset += 1000
+    return provs, rels
+
+
+def run_local_psql(sql_input: str) -> str:
+    pg_db = os.environ.get("LOCAL_PG_DB", "").strip()
+    pg_user = os.environ.get("LOCAL_PG_USER", "").strip()
+    pg_host = os.environ.get("LOCAL_PG_HOST", "127.0.0.1").strip()
+    pg_port = os.environ.get("LOCAL_PG_PORT", "5432").strip()
+    pg_pass = os.environ.get("LOCAL_PG_PASSWORD", "")
+    psql_bin = Path(os.environ.get("LOCAL_PG_PSQL", str(DEFAULT_PSQL_PATH)).strip())
+
+    if not pg_db or not pg_user or not psql_bin.exists():
+        raise RuntimeError("Configura LOCAL_PG_DB, LOCAL_PG_USER y LOCAL_PG_PSQL en tools/.env para conectar a PostgreSQL local.")
+
+    env = os.environ.copy()
+    if pg_pass:
+        env["PGPASSWORD"] = pg_pass
+    env["PGCLIENTENCODING"] = "UTF8"
+
+    cmd = [
+        str(psql_bin),
+        "-h", pg_host,
+        "-p", pg_port,
+        "-U", pg_user,
+        "-d", pg_db,
+        "-X",
+        "-q",
+        "-t",
+        "-A",
+        "-v", "ON_ERROR_STOP=1",
+    ]
+    proc = subprocess.run(
+        cmd,
+        input=sql_input,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        env=env,
+        timeout=45,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"PostgreSQL local devolvió error (código {proc.returncode}): {clean_text(proc.stderr)[:300]}")
+    return proc.stdout
+
+
+def pull_assignments_to_local_pg(
+    company_id: str,
+    dry_run: bool,
+    log_file: Path | None,
+) -> None:
+    """
+    Sincronización segura Supabase -> PostgreSQL local de Isaac POS:
+    - Solo crea proveedores nuevos faltantes en public."Suppliers" (para el companyId activo).
+    - Solo actualiza public."Products"."supplierId" cuando en Supabase tiene proveedor asignado
+      y difiere del proveedor local (nunca borra productos ni toca stock ni precios de venta).
+    """
+    cloud_provs, cloud_rels = fetch_supabase_provider_assignments()
+    cloud_prov_by_id = {int(p["id"]): p for p in cloud_provs if clean_text(p.get("nombre"))}
+
+    # Inspeccionar esquema y estado actual del PostgreSQL local
+    inspect_sql = r"""
+SET default_transaction_read_only = on;
+SELECT json_build_object(
+  'supplier_cols', COALESCE((
+    SELECT json_agg(json_build_object(
+      'column_name', column_name,
+      'data_type', data_type,
+      'column_default', column_default
+    ))
+    FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'Suppliers'
+  ), '[]'::json),
+  'product_cols', COALESCE((
+    SELECT json_agg(column_name)
+    FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'Products'
+  ), '[]'::json),
+  'local_suppliers', COALESCE((
+    SELECT json_agg(json_build_object(
+      'id', "id",
+      'name', "name",
+      'companyId', "companyId"
+    ))
+    FROM public."Suppliers"
+  ), '[]'::json),
+  'local_products', COALESCE((
+    SELECT json_agg(json_build_object(
+      'id', "id",
+      'supplierId', "supplierId",
+      'companyId', "companyId"
+    ))
+    FROM public."Products"
+  ), '[]'::json)
+)::text;
+"""
+    raw_out = run_local_psql(inspect_sql)
+    json_lines = [ln.strip() for ln in raw_out.splitlines() if ln.strip().startswith("{")]
+    if not json_lines:
+        raise RuntimeError("No se pudo inspeccionar el esquema local de Isaac POS.")
+    meta = json.loads(json_lines[-1])
+
+    sup_cols_info = {c["column_name"]: c for c in (meta.get("supplier_cols") or [])}
+    prod_cols = set(meta.get("product_cols") or [])
+    if "supplierId" not in prod_cols:
+        raise RuntimeError('La tabla local public."Products" no tiene columna "supplierId".')
+
+    local_sup_id_by_lower: dict[str, str] = {}
+    for s in (meta.get("local_suppliers") or []):
+        s_comp = s.get("companyId")
+        if company_id and str(s_comp or "") not in (company_id, ""):
+            continue
+        nm = canonical_supplier_name(clean_text(s.get("name")))
+        if nm:
+            local_sup_id_by_lower[nm.lower()] = str(s["id"])
+
+    local_prod_sup: dict[str, str | None] = {}
+    for p in (meta.get("local_products") or []):
+        if company_id and str(p.get("companyId") or "") != company_id:
+            continue
+        pid = clean_text(p.get("id"))
+        if pid:
+            sid = clean_text(p.get("supplierId")) or None
+            local_prod_sup[pid] = sid
+
+    # Determinar proveedor principal de Supabase por producto_id
+    desired_prov_by_prod: dict[str, dict[str, Any]] = {}
+    for r in cloud_rels:
+        pid = clean_text(r.get("producto_id"))
+        prov = cloud_prov_by_id.get(int(r["proveedor_id"]))
+        if not pid or prov is None or pid not in local_prod_sup:
+            continue
+        if pid not in desired_prov_by_prod or is_truthy(r.get("es_principal"), default=False):
+            desired_prov_by_prod[pid] = prov
+
+    # Proveedores nuevos a crear en Isaac POS local
+    suppliers_to_create: list[dict[str, Any]] = []
+    seen_new_sup: set[str] = set()
+    for prov in desired_prov_by_prod.values():
+        canon = canonical_supplier_name(clean_text(prov.get("nombre")))
+        key = canon.lower()
+        if key not in local_sup_id_by_lower and key not in seen_new_sup:
+            seen_new_sup.add(key)
+            suppliers_to_create.append(
+                {
+                    "nombre": canon,
+                    "telefono": clean_text(prov.get("telefono_whatsapp")),
+                    "notas": clean_text(prov.get("notas")),
+                }
+            )
+
+    # Productos cuyo supplierId local cambiará o pasará de NULL a un proveedor real
+    updates_preview: list[tuple[str, str]] = []
+    for pid, prov in desired_prov_by_prod.items():
+        canon = canonical_supplier_name(clean_text(prov.get("nombre")))
+        target_local_sup_id = local_sup_id_by_lower.get(canon.lower())
+        current_sup_id = local_prod_sup.get(pid)
+        if target_local_sup_id is None or current_sup_id != target_local_sup_id:
+            updates_preview.append((pid, canon))
+
+    log_line(
+        f"Pull Supabase -> Isaac POS local: {len(suppliers_to_create)} proveedor(es) nuevos, "
+        f"{len(updates_preview)} producto(s) por asignar/actualizar.",
+        log_file,
+    )
+    if dry_run or (not suppliers_to_create and not updates_preview):
+        if dry_run:
+            for s in suppliers_to_create:
+                print(f"  + Proveedor nuevo: {s['nombre']}")
+            print(f"  ~ Productos a actualizar supplierId: {len(updates_preview)}")
+        return
+
+    id_info = sup_cols_info.get("id") or {}
+    id_has_default = bool(id_info.get("column_default"))
+    id_type = str(id_info.get("data_type") or "").lower()
+    comp_type = str((sup_cols_info.get("companyId") or {}).get("data_type") or "").lower()
+    comp_expr = company_id if ("int" in comp_type and company_id.isdigit()) else sql_str(company_id)
+
+    sql_stmts: list[str] = ["BEGIN;"]
+
+    for s in suppliers_to_create:
+        cols: list[str] = []
+        vals: list[str] = []
+        if not id_has_default and ("char" in id_type or "text" in id_type or "uuid" in id_type):
+            cols.append('"id"')
+            vals.append(sql_str(str(uuid.uuid4())))
+        cols.append('"name"')
+        vals.append(sql_str(s["nombre"]))
+        if "phone" in sup_cols_info:
+            cols.append('"phone"')
+            vals.append(sql_str(s["telefono"]))
+        if "notes" in sup_cols_info:
+            cols.append('"notes"')
+            vals.append(sql_str(s["notas"]))
+        if "companyId" in sup_cols_info and company_id:
+            cols.append('"companyId"')
+            vals.append(comp_expr)
+        if "isActive" in sup_cols_info:
+            cols.append('"isActive"')
+            vals.append("true")
+        if "createdAt" in sup_cols_info:
+            cols.append('"createdAt"')
+            vals.append("now()")
+        if "updatedAt" in sup_cols_info:
+            cols.append('"updatedAt"')
+            vals.append("now()")
+
+        sql_stmts.append(
+            f'INSERT INTO public."Suppliers" ({", ".join(cols)}) '
+            f'SELECT {", ".join(vals)} '
+            f'WHERE NOT EXISTS (SELECT 1 FROM public."Suppliers" WHERE lower(btrim("name")) = lower({sql_str(s["nombre"])})'
+            + (f' AND "companyId" = {comp_expr}' if ("companyId" in sup_cols_info and company_id) else "")
+            + ");"
+        )
+
+    set_updated_clause = ', "updatedAt" = now()' if "updatedAt" in prod_cols else ""
+    prod_comp_filter = f' AND p."companyId" = {comp_expr}' if ("companyId" in prod_cols and company_id) else ""
+    sup_comp_filter = f' AND s."companyId" = {comp_expr}' if ("companyId" in sup_cols_info and company_id) else ""
+
+    for pid, sup_name in updates_preview:
+        sql_stmts.append(
+            f'UPDATE public."Products" p '
+            f'SET "supplierId" = s."id"{set_updated_clause} '
+            f'FROM public."Suppliers" s '
+            f'WHERE p."id"::text = {sql_str(pid)}{prod_comp_filter} '
+            f'AND lower(btrim(s."name")) = lower({sql_str(sup_name)}){sup_comp_filter} '
+            f'AND (p."supplierId" IS DISTINCT FROM s."id");'
+        )
+
+    sql_stmts.append("COMMIT;")
+    run_local_psql("\n".join(sql_stmts))
+    log_line(
+        f"OK Pull aplicado en PostgreSQL local: {len(suppliers_to_create)} proveedor(es) creados, "
+        f"{len(updates_preview)} producto(s) organizados con su proveedor.",
+        log_file,
+    )
+
+
 def main() -> int:
     script_dir = Path(__file__).resolve().parent
     load_dotenv(script_dir / ".env")
@@ -864,12 +1131,26 @@ def main() -> int:
     parser.add_argument("--skip-local-pg", action="store_true", help="Omitir PostgreSQL local y leer solo respaldos.")
     parser.add_argument("--export-sql", type=Path, default=None, help="Exportar archivo SQL idempotente.")
     parser.add_argument("--push-rest", action="store_true", help="Subir directo a Supabase usando tools/.env.")
+    parser.add_argument(
+        "--pull-to-local-pg",
+        action="store_true",
+        help="Bajar proveedores y asignaciones desde Supabase hacia PostgreSQL local de Isaac POS.",
+    )
+    parser.add_argument(
+        "--bidirectional",
+        action="store_true",
+        help="Ejecuta --push-rest (PC -> Supabase) y luego --pull-to-local-pg (Supabase -> PC local).",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Validar lectura y conteos sin escribir archivos ni subir.")
     parser.add_argument("--log-file", type=Path, default=script_dir / "logs" / "sync.log", help="Ruta del archivo de log.")
     args = parser.parse_args()
 
     company_id = os.environ.get("ISAAC_POS_COMPANY_ID", DEFAULT_COMPANY_ID).strip() or DEFAULT_COMPANY_ID
     log_file: Path | None = None if args.dry_run else args.log_file
+
+    if args.pull_to_local_pg and not args.bidirectional:
+        pull_assignments_to_local_pg(company_id=company_id, dry_run=args.dry_run, log_file=log_file)
+        return 0
 
     raw_data: dict[str, list[dict[str, Any]]] | None = None
     source_label = ""
@@ -898,10 +1179,14 @@ def main() -> int:
     if args.dry_run:
         for sup_name, count in sorted(stats["counts_by_supplier"].items(), key=lambda kv: -kv[1]):
             print(f"  - {sup_name}: {count} productos")
+        if args.bidirectional:
+            pull_assignments_to_local_pg(company_id=company_id, dry_run=True, log_file=None)
         return 0
 
-    if args.push_rest:
+    if args.push_rest or args.bidirectional:
         push_via_rest(products, suppliers, log_file)
+        if args.bidirectional:
+            pull_assignments_to_local_pg(company_id=company_id, dry_run=False, log_file=log_file)
         return 0
 
     out_path = args.export_sql or (

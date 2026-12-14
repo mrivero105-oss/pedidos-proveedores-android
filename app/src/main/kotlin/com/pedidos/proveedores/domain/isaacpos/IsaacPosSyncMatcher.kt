@@ -177,6 +177,40 @@ object IsaacPosSyncMatcher {
       productsToInsert.add(RemoteProductInsert(providerName = remoteProvName, posProduct = pos))
     }
 
+    // 3. Productos sin proveedor en Isaac POS: NO crean proveedores ni categorías,
+    //    pero si ya están vinculados localmente a un producto de tu catálogo, actualizarles su stock real.
+    val withoutProviderProducts = remoteProducts.filter { it.proveedorNombreRemoto.isBlank() }
+    for (pos in withoutProviderProducts) {
+      val byIdMatches = localByPosId[pos.productoId].orEmpty()
+      val barcodeKey = normalizeBarcodeKey(pos.codigoBarra)
+      val byBarcodeMatches = if (byIdMatches.isEmpty() && barcodeKey.length >= 6) {
+        localByBarcode[barcodeKey].orEmpty()
+      } else {
+        emptyList()
+      }
+      val matchedLocals = if (byIdMatches.isNotEmpty()) byIdMatches else {
+        if (byBarcodeMatches.isNotEmpty()) linkedByBarcodeCount++
+        byBarcodeMatches
+      }
+      for (local in matchedLocals) {
+        if (updatedLocalIds.add(local.id)) {
+          if (seenPosIdsForLowStock.add(pos.productoId) && pos.esBajoStock) {
+            lowStockCount++
+          }
+          updates.add(
+            LocalProductPosUpdate(
+              localProductId = local.id,
+              isaacPosId = pos.productoId,
+              stockPos = pos.stockActual,
+              precioVentaPos = pos.precioVenta,
+              newCostIfMissing = if (local.precio == null) pos.costoUnitario else null,
+              newUnitIfGeneric = null,
+            )
+          )
+        }
+      }
+    }
+
     return IsaacPosSyncPlan(
       localProductUpdates = updates,
       providersToCreate = providersToCreate.values.toList(),

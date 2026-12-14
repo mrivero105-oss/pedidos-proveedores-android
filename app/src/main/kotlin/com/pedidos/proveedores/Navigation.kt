@@ -498,8 +498,13 @@ fun MainNavigation(
               onSaveSettings = { url, key, low -> viewModel.saveIsaacPosSettings(url, key, low) },
               onTestConnection = { url, key -> viewModel.testIsaacPosConnection(url, key) },
               onSyncNow = { viewModel.syncIsaacPosNow() },
-              onAssignToProveedor = { provId, items -> viewModel.assignIsaacPosProductsToProveedor(provId, items) },
-              onCreateProveedorAndAssign = { prov, items -> viewModel.createProveedorAndAssignIsaacPos(prov, items) },
+              onSyncLocalAssignmentsToServer = { viewModel.syncLocalAssignmentsToServer() },
+              onAssignToProveedor = { provId, items, syncRemote ->
+                viewModel.assignIsaacPosProductsToProveedor(provId, items, syncToServer = syncRemote)
+              },
+              onCreateProveedorAndAssign = { prov, items, syncRemote ->
+                viewModel.createProveedorAndAssignIsaacPos(prov, items, syncToServer = syncRemote)
+              },
             )
           }
 
