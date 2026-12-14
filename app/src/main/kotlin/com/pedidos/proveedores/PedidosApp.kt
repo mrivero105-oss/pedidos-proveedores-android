@@ -9,6 +9,7 @@ import com.pedidos.proveedores.data.local.PedidosRepository
 import com.pedidos.proveedores.data.local.PricingSettingsStore
 import com.pedidos.proveedores.data.local.SqlitePedidosRepository
 import com.pedidos.proveedores.data.local.ThemeSettingsStore
+import com.pedidos.proveedores.domain.images.ProductImageSearcher
 import com.pedidos.proveedores.domain.isaacpos.IsaacPosClient
 import com.pedidos.proveedores.domain.ota.OtaUpdater
 import com.pedidos.proveedores.domain.parser.CatalogImporter
@@ -22,6 +23,7 @@ class AppContainer(app: Application) {
   val aiSettingsStore: AiSettingsStore = AiSettingsStore(app)
   val geminiExtractor: GeminiCatalogExtractor = GeminiCatalogExtractor()
   val catalogImporter: CatalogImporter = CatalogImporter(app, geminiExtractor)
+  val productImageSearcher: ProductImageSearcher = ProductImageSearcher(app)
   val otaSettingsStore: OtaSettingsStore = OtaSettingsStore(app)
   val otaUpdater: OtaUpdater = OtaUpdater(app)
   val isaacPosSettingsStore: IsaacPosSettingsStore = IsaacPosSettingsStore(app)

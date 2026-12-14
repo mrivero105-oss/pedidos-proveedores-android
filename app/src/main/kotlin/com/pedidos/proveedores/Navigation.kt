@@ -96,6 +96,7 @@ fun MainNavigation(
   val historialPrecios by viewModel.historialPrecios.collectAsState()
   val pricingSettings by viewModel.pricingSettings.collectAsState()
   val bcvRefreshing by viewModel.bcvRefreshing.collectAsState()
+  val batchImageSearch by viewModel.batchImageSearch.collectAsState()
 
   val pricingSummary = remember(
     proveedores,
@@ -332,8 +333,15 @@ fun MainNavigation(
                 viewModel.updateCatalogPricingConfig(catId, moneda, tasaFija, modoIva, ivaPct)
               },
               globalRateBs = pricingSettings.tasaBsPorUsd,
+              batchImageSearch = batchImageSearch,
               onSaveProducto = { prod, photoUri -> viewModel.saveProducto(prod, photoUri) },
               onDeleteProducto = { viewModel.deleteProducto(it) },
+              onSearchProductImages = { q, code, exact -> viewModel.searchProductImageCandidates(q, code, exact) },
+              onLoadImagePreview = { url -> viewModel.loadProductImagePreview(url) },
+              onSelectCandidateForProduct = { prod, cand -> viewModel.assignWebImageToSavedProduct(prod, cand) },
+              onClearImageForProduct = { prod -> viewModel.clearImageFromSavedProduct(prod) },
+              onAutoFetchMissingImages = { viewModel.autoFetchMissingImagesForProveedor(route.proveedorId) },
+              onCancelBatchImageSearch = { viewModel.cancelBatchImageSearch() },
               onStartOrder = {
                 viewModel.startOrderForProveedor(route.proveedorId)
                 selectedTab = TAB_NUEVO_PEDIDO
@@ -350,6 +358,7 @@ fun MainNavigation(
               state = importState,
               aiConfigured = aiSettings.isConfigured,
               globalRateBs = pricingSettings.tasaBsPorUsd,
+              batchImageSearch = batchImageSearch,
               onToggleItem = { viewModel.toggleImportedItem(it) },
               onSelectAll = { viewModel.selectAllImported(it) },
               onUpdateItem = { viewModel.updateImportedItem(it) },
@@ -365,6 +374,13 @@ fun MainNavigation(
                 viewModel.resetAiTestFeedback()
                 showAiSettingsDialog = true
               },
+              onSearchProductImages = { q, code, exact -> viewModel.searchProductImageCandidates(q, code, exact) },
+              onLoadImagePreview = { url -> viewModel.loadProductImagePreview(url) },
+              onSelectCandidateForItem = { tempId, cand -> viewModel.assignWebImageToImportedItem(tempId, cand) },
+              onPickGalleryPhotoForItem = { tempId, uri -> viewModel.assignLocalPhotoToImportedItem(tempId, uri) },
+              onClearImageForItem = { tempId -> viewModel.clearImageFromImportedItem(tempId) },
+              onAutoFetchMissingImages = { viewModel.autoFetchMissingImagesForImport() },
+              onCancelBatchImageSearch = { viewModel.cancelBatchImageSearch() },
               onConfirmImport = {
                 viewModel.confirmCatalogImport { saveRes ->
                   backStack.removeLastOrNull()

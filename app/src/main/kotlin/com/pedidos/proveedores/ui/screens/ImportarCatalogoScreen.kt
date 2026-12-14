@@ -1,5 +1,9 @@
 package com.pedidos.proveedores.ui.screens
 
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -23,8 +28,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -58,13 +65,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.pedidos.proveedores.domain.images.ProductImageCandidate
+import com.pedidos.proveedores.domain.images.ProductImageSearcher
 import com.pedidos.proveedores.domain.model.CatalogoFormato
 import com.pedidos.proveedores.domain.model.ModoImportacionCatalogo
 import com.pedidos.proveedores.domain.model.ModoIvaCatalogo
 import com.pedidos.proveedores.domain.model.MonedaCatalogo
 import com.pedidos.proveedores.domain.model.ProductoImportado
 import com.pedidos.proveedores.domain.parser.PriceParser
+import com.pedidos.proveedores.ui.BatchImageSearchState
 import com.pedidos.proveedores.ui.CatalogImportUiState
+import com.pedidos.proveedores.ui.components.ProductImageSearchDialog
 import com.pedidos.proveedores.ui.components.ProductThumbnail
 import com.pedidos.proveedores.ui.components.ProductoFormDialog
 import java.util.Locale
@@ -75,6 +86,7 @@ fun ImportarCatalogoScreen(
   state: CatalogImportUiState,
   aiConfigured: Boolean,
   globalRateBs: Double = 0.0,
+  batchImageSearch: BatchImageSearchState = BatchImageSearchState(),
   onToggleItem: (Int) -> Unit,
   onSelectAll: (Boolean) -> Unit,
   onUpdateItem: (ProductoImportado) -> Unit,
@@ -85,10 +97,18 @@ fun ImportarCatalogoScreen(
   onOpenTextPreview: (rutaLocal: String, titulo: String) -> Unit = { _, _ -> },
   onExtractWithAi: () -> Unit,
   onOpenAiSettings: () -> Unit,
+  onSearchProductImages: suspend (query: String, barcode: String, exactQuery: Boolean) -> List<ProductImageCandidate> = { _, _, _ -> emptyList() },
+  onLoadImagePreview: suspend (url: String) -> Bitmap? = { null },
+  onSelectCandidateForItem: suspend (tempId: Int, candidate: ProductImageCandidate) -> Result<Unit> = { _, _ -> Result.failure(UnsupportedOperationException()) },
+  onPickGalleryPhotoForItem: (tempId: Int, uri: Uri) -> Unit = { _, _ -> },
+  onClearImageForItem: (tempId: Int) -> Unit = {},
+  onAutoFetchMissingImages: () -> Unit = {},
+  onCancelBatchImageSearch: () -> Unit = {},
   onConfirmImport: () -> Unit,
   onCancel: () -> Unit,
 ) {
   var editingItem by remember { mutableStateOf<ProductoImportado?>(null) }
+  var searchingImageItem by remember { mutableStateOf<ProductoImportado?>(null) }
 
   Scaffold(
     topBar = {
@@ -430,19 +450,88 @@ fun ImportarCatalogoScreen(
           }
 
           if (resultado.productos.isNotEmpty()) {
+            val missingPhotoCount = resultado.productos.count {
+              it.seleccionado && ProductImageSearcher.needsIndividualPhoto(it.imagenRuta)
+            }
+            val isBatchHere = batchImageSearch.isRunning && batchImageSearch.forImportPreview
+
             item {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Text(
-                  "Revisa los productos a importar",
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.SemiBold,
-                )
-                TextButton(onClick = { onSelectAll(!allSelected) }) {
-                  Text(if (allSelected) "Desmarcar todos" else "Marcar todos")
+              Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Text(
+                    "Revisa los productos y sus fotos",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                  TextButton(onClick = { onSelectAll(!allSelected) }) {
+                    Text(if (allSelected) "Desmarcar todos" else "Marcar todos")
+                  }
+                }
+
+                if (isBatchHere) {
+                  Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Column(
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                      verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                      ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                          Text(
+                            text = "Buscando fotos (${batchImageSearch.processed}/${batchImageSearch.total}) · ${batchImageSearch.found} encontradas",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                          )
+                          Text(
+                            text = batchImageSearch.currentProductName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                          )
+                        }
+                        TextButton(onClick = onCancelBatchImageSearch) {
+                          Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                          Spacer(Modifier.width(4.dp))
+                          Text("Detener")
+                        }
+                      }
+                      LinearProgressIndicator(
+                        progress = {
+                          if (batchImageSearch.total > 0) {
+                            (batchImageSearch.processed.toFloat() / batchImageSearch.total).coerceIn(0f, 1f)
+                          } else 0f
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                      )
+                    }
+                  }
+                } else if (missingPhotoCount > 0) {
+                  FilledTonalButton(
+                    onClick = onAutoFetchMissingImages,
+                    enabled = !state.guardando,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Icon(Icons.Rounded.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                      text = "Buscar fotos por nombre automáticamente ($missingPhotoCount sin foto)",
+                      style = MaterialTheme.typography.labelLarge,
+                    )
+                  }
                 }
               }
             }
@@ -463,14 +552,62 @@ fun ImportarCatalogoScreen(
                     checked = item.seleccionado,
                     onCheckedChange = { onToggleItem(item.tempId) },
                   )
-                  if (!item.imagenRuta.isNullOrBlank()) {
-                    ProductThumbnail(
-                      imagePath = item.imagenRuta,
-                      contentDescription = item.nombre,
-                      size = 44.dp,
-                    )
-                    Spacer(Modifier.width(8.dp))
+                  // Slot interactivo de imagen: toca para buscar/cambiar foto por nombre
+                  Box(
+                    modifier = Modifier
+                      .size(48.dp)
+                      .clickable(enabled = !state.guardando) { searchingImageItem = item },
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    if (!item.imagenRuta.isNullOrBlank()) {
+                      ProductThumbnail(
+                        imagePath = item.imagenRuta,
+                        contentDescription = item.nombre,
+                        size = 46.dp,
+                      )
+                      Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = CircleShape,
+                        modifier = Modifier
+                          .align(Alignment.BottomEnd)
+                          .size(18.dp),
+                      ) {
+                        Box(contentAlignment = Alignment.Center) {
+                          Icon(
+                            Icons.Rounded.ImageSearch,
+                            contentDescription = "Cambiar foto",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(11.dp),
+                          )
+                        }
+                      }
+                    } else {
+                      Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier.size(46.dp),
+                      ) {
+                        Column(
+                          horizontalAlignment = Alignment.CenterHorizontally,
+                          verticalArrangement = Arrangement.Center,
+                        ) {
+                          Icon(
+                            Icons.Rounded.ImageSearch,
+                            contentDescription = "Buscar foto por nombre",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp),
+                          )
+                          Text(
+                            text = "Foto",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                          )
+                        }
+                      }
+                    }
                   }
+                  Spacer(Modifier.width(8.dp))
                   Column(modifier = Modifier.weight(1f)) {
                     Text(
                       text = item.nombre,
@@ -528,9 +665,14 @@ fun ImportarCatalogoScreen(
       initialPrecio = item.precio,
       initialCategoria = item.categoria,
       initialImagePath = item.imagenRuta,
-      allowPhotoPicker = false,
+      allowPhotoPicker = true,
+      onSearchWebImage = { currentName, currentCode ->
+        val updated = item.copy(nombre = currentName.ifBlank { item.nombre }, codigo = currentCode)
+        editingItem = null
+        searchingImageItem = updated
+      },
       onDismiss = { editingItem = null },
-      onSave = { codigo, nombre, unidad, precio, categoria, _ ->
+      onSave = { codigo, nombre, unidad, precio, categoria, photoUri ->
         editingItem = null
         onUpdateItem(
           item.copy(
@@ -541,7 +683,24 @@ fun ImportarCatalogoScreen(
             categoria = categoria,
           )
         )
+        if (photoUri != null) {
+          onPickGalleryPhotoForItem(item.tempId, photoUri)
+        }
       },
+    )
+  }
+
+  searchingImageItem?.let { item ->
+    ProductImageSearchDialog(
+      productName = item.nombre,
+      barcode = item.codigo,
+      currentImagePath = item.imagenRuta,
+      onSearch = onSearchProductImages,
+      onLoadPreview = onLoadImagePreview,
+      onSelectCandidate = { candidate -> onSelectCandidateForItem(item.tempId, candidate) },
+      onPickLocalGalleryUri = { uri -> onPickGalleryPhotoForItem(item.tempId, uri) },
+      onClearImage = { onClearImageForItem(item.tempId) },
+      onDismiss = { searchingImageItem = null },
     )
   }
 }

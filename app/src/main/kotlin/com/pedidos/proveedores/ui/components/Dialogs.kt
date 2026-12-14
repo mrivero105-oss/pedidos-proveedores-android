@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -129,6 +130,7 @@ fun ProductoFormDialog(
   initialCategoria: String = "",
   initialImagePath: String? = null,
   allowPhotoPicker: Boolean = false,
+  onSearchWebImage: ((currentName: String, currentCode: String) -> Unit)? = null,
   onDismiss: () -> Unit,
   onSave: (codigo: String, nombre: String, unidad: String, precio: Double?, categoria: String, newPhotoUri: Uri?) -> Unit,
 ) {
@@ -153,30 +155,42 @@ fun ProductoFormDialog(
     title = { Text(title) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (allowPhotoPicker) {
+        if (allowPhotoPicker || onSearchWebImage != null) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
           ) {
             ProductThumbnail(
               imagePath = initialImagePath,
               contentDescription = "Foto del producto",
-              size = 48.dp,
+              size = 46.dp,
             )
-            OutlinedButton(
-              onClick = { photoPickerLauncher.launch("image/*") },
-              modifier = Modifier.weight(1f),
-            ) {
-              Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text(
-                when {
-                  pickedPhotoUri != null -> "Foto seleccionada"
-                  !initialImagePath.isNullOrBlank() -> "Cambiar foto"
-                  else -> "Agregar foto"
-                }
-              )
+            if (onSearchWebImage != null) {
+              OutlinedButton(
+                onClick = { onSearchWebImage(nombre.trim(), codigo.trim()) },
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(Icons.Rounded.ImageSearch, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Buscar")
+              }
+            }
+            if (allowPhotoPicker) {
+              OutlinedButton(
+                onClick = { photoPickerLauncher.launch("image/*") },
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                  when {
+                    pickedPhotoUri != null -> "Lista"
+                    !initialImagePath.isNullOrBlank() && onSearchWebImage == null -> "Cambiar foto"
+                    else -> "Galería"
+                  }
+                )
+              }
             }
           }
         }

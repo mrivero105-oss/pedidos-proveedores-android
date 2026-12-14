@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
             factory = AppViewModel.factory(
               repository = container.repository,
               catalogImporter = container.catalogImporter,
+              productImageSearcher = container.productImageSearcher,
               aiSettingsStore = container.aiSettingsStore,
               geminiExtractor = container.geminiExtractor,
               otaSettingsStore = container.otaSettingsStore,

@@ -145,7 +145,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: "Pedidos Proveedores ${{ steps.version.outputs.tag }}"
+          name: "Isaac Orders ${{ steps.version.outputs.tag }}"
           body: |
             ${{ github.event.inputs.release_notes || 'Nueva versión disponible por actualización OTA.' }}
 

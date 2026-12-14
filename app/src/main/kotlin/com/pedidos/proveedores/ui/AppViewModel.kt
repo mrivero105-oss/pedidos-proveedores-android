@@ -1,5 +1,6 @@
 package com.pedidos.proveedores.ui
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -14,6 +15,8 @@ import com.pedidos.proveedores.data.local.OtaSettingsStore
 import com.pedidos.proveedores.data.local.PedidosRepository
 import com.pedidos.proveedores.data.local.PricingSettings
 import com.pedidos.proveedores.data.local.PricingSettingsStore
+import com.pedidos.proveedores.domain.images.ProductImageCandidate
+import com.pedidos.proveedores.domain.images.ProductImageSearcher
 import com.pedidos.proveedores.domain.isaacpos.IsaacPosClient
 import com.pedidos.proveedores.domain.isaacpos.IsaacPosSyncSummary
 import com.pedidos.proveedores.domain.pricing.BcvRateClient
@@ -42,6 +45,10 @@ import com.pedidos.proveedores.domain.ota.OtaReleaseInfo
 import com.pedidos.proveedores.domain.ota.OtaUpdater
 import com.pedidos.proveedores.domain.parser.CatalogImporter
 import com.pedidos.proveedores.domain.parser.GeminiCatalogExtractor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -95,6 +102,16 @@ sealed interface IsaacPosSyncUiState {
   data class Error(val message: String) : IsaacPosSyncUiState
 }
 
+data class BatchImageSearchState(
+  val isRunning: Boolean = false,
+  val proveedorId: Long = 0L,
+  val processed: Int = 0,
+  val total: Int = 0,
+  val found: Int = 0,
+  val currentProductName: String = "",
+  val forImportPreview: Boolean = false,
+)
+
 data class OrderDraftState(
   val editingPedidoId: Long? = null,
   val proveedorId: Long? = null,
@@ -111,6 +128,7 @@ data class OrderDraftState(
 class AppViewModel(
   private val repository: PedidosRepository,
   private val catalogImporter: CatalogImporter,
+  private val productImageSearcher: ProductImageSearcher,
   private val aiSettingsStore: AiSettingsStore,
   private val geminiExtractor: GeminiCatalogExtractor,
   private val otaSettingsStore: OtaSettingsStore,
@@ -155,6 +173,11 @@ class AppViewModel(
 
   private val _aiTestFeedback = MutableStateFlow<String?>(null)
   val aiTestFeedback: StateFlow<String?> = _aiTestFeedback.asStateFlow()
+
+  private val _batchImageSearch = MutableStateFlow(BatchImageSearchState())
+  val batchImageSearch: StateFlow<BatchImageSearchState> = _batchImageSearch.asStateFlow()
+
+  private var batchImageSearchJob: Job? = null
 
   init {
     viewModelScope.launch {
@@ -812,6 +835,7 @@ class AppViewModel(
   }
 
   fun confirmCatalogImport(onDone: (CatalogImportSaveResult) -> Unit) {
+    cancelBatchImageSearch()
     val current = _importState.value as? CatalogImportUiState.Ready ?: return
     if (current.guardando) return
     _importState.value = current.copy(guardando = true)
@@ -851,12 +875,258 @@ class AppViewModel(
   }
 
   fun cancelCatalogImport() {
+    cancelBatchImageSearch()
     val current = _importState.value
     if (current is CatalogImportUiState.Ready) {
       runCatching { File(current.resultado.rutaLocal).delete() }
       current.resultado.rutasImagenesFuente.forEach { path -> runCatching { File(path).delete() } }
     }
     _importState.value = CatalogImportUiState.Idle
+  }
+
+  // --- Búsqueda y asignación de imágenes por nombre de producto ---
+
+  suspend fun searchProductImageCandidates(
+    query: String,
+    barcode: String = "",
+    exactQuery: Boolean = false,
+  ): List<ProductImageCandidate> {
+    return productImageSearcher.searchCandidates(
+      productName = query,
+      barcode = barcode,
+      useExactQuery = exactQuery,
+    )
+  }
+
+  suspend fun loadProductImagePreview(url: String): Bitmap? {
+    return productImageSearcher.loadPreviewBitmap(url)
+  }
+
+  suspend fun assignWebImageToImportedItem(
+    tempId: Int,
+    candidate: ProductImageCandidate,
+  ): Result<Unit> {
+    val current = _importState.value as? CatalogImportUiState.Ready
+      ?: return Result.failure(IllegalStateException("No hay importación activa."))
+    return runCatching {
+      val savedPath = productImageSearcher.downloadAndSaveProductImage(
+        proveedorId = current.proveedorId,
+        candidate = candidate,
+      )
+      _importState.update { state ->
+        if (state !is CatalogImportUiState.Ready) return@update state
+        val updated = state.resultado.productos.map { item ->
+          if (item.tempId == tempId) item.copy(imagenRuta = savedPath) else item
+        }
+        state.copy(resultado = state.resultado.copy(productos = updated))
+      }
+      showMessage("Foto asignada al producto")
+    }
+  }
+
+  fun assignLocalPhotoToImportedItem(tempId: Int, uri: Uri) {
+    val current = _importState.value as? CatalogImportUiState.Ready ?: return
+    viewModelScope.launch {
+      runCatching {
+        catalogImporter.saveSingleProductPhoto(current.proveedorId, uri)
+      }.onSuccess { savedPath ->
+        _importState.update { state ->
+          if (state !is CatalogImportUiState.Ready) return@update state
+          val updated = state.resultado.productos.map { item ->
+            if (item.tempId == tempId) item.copy(imagenRuta = savedPath) else item
+          }
+          state.copy(resultado = state.resultado.copy(productos = updated))
+        }
+        showMessage("Foto de galería asignada")
+      }.onFailure { err ->
+        showMessage("No se pudo guardar la foto: ${err.localizedMessage ?: "error"}")
+      }
+    }
+  }
+
+  fun clearImageFromImportedItem(tempId: Int) {
+    _importState.update { state ->
+      if (state !is CatalogImportUiState.Ready) return@update state
+      val updated = state.resultado.productos.map { item ->
+        if (item.tempId == tempId) item.copy(imagenRuta = null) else item
+      }
+      state.copy(resultado = state.resultado.copy(productos = updated))
+    }
+  }
+
+  fun autoFetchMissingImagesForImport() {
+    val current = _importState.value as? CatalogImportUiState.Ready ?: return
+    if (_batchImageSearch.value.isRunning) return
+
+    val pending = current.resultado.productos.filter {
+      it.seleccionado && it.nombre.isNotBlank() && ProductImageSearcher.needsIndividualPhoto(it.imagenRuta)
+    }
+    if (pending.isEmpty()) {
+      showMessage("Todos los productos seleccionados ya tienen imagen")
+      return
+    }
+
+    val provId = current.proveedorId
+    batchImageSearchJob?.cancel()
+    batchImageSearchJob = viewModelScope.launch {
+      var found = 0
+      var processed = 0
+      _batchImageSearch.value = BatchImageSearchState(
+        isRunning = true,
+        proveedorId = provId,
+        processed = 0,
+        total = pending.size,
+        found = 0,
+        currentProductName = pending.first().nombre,
+        forImportPreview = true,
+      )
+      try {
+        for (item in pending) {
+          ensureActive()
+          _batchImageSearch.update {
+            it.copy(processed = processed, found = found, currentProductName = item.nombre)
+          }
+          val candidates = runCatching {
+            productImageSearcher.searchCandidates(
+              productName = item.nombre,
+              barcode = item.codigo,
+              useExactQuery = false,
+              maxResults = 4,
+            )
+          }.getOrDefault(emptyList())
+
+          for (cand in candidates.take(3)) {
+            ensureActive()
+            val savedPath = runCatching {
+              productImageSearcher.downloadAndSaveProductImage(provId, cand)
+            }.getOrNull()
+            if (savedPath != null) {
+              _importState.update { state ->
+                if (state !is CatalogImportUiState.Ready) return@update state
+                val updated = state.resultado.productos.map { p ->
+                  if (p.tempId == item.tempId) p.copy(imagenRuta = savedPath) else p
+                }
+                state.copy(resultado = state.resultado.copy(productos = updated))
+              }
+              found++
+              break
+            }
+          }
+          processed++
+          _batchImageSearch.update { it.copy(processed = processed, found = found) }
+          if (processed < pending.size) {
+            delay(280L)
+          }
+        }
+        showMessage("Fotos completadas: $found de ${pending.size} producto(s)")
+      } catch (e: CancellationException) {
+        showMessage("Búsqueda detenida ($found foto(s) agregadas)")
+        throw e
+      } finally {
+        _batchImageSearch.value = BatchImageSearchState()
+      }
+    }
+  }
+
+  suspend fun assignWebImageToSavedProduct(
+    producto: Producto,
+    candidate: ProductImageCandidate,
+  ): Result<Unit> {
+    return runCatching {
+      val savedPath = productImageSearcher.downloadAndSaveProductImage(
+        proveedorId = producto.proveedorId,
+        candidate = candidate,
+      )
+      repository.saveProducto(
+        producto = producto.copy(imagenRuta = savedPath),
+        pricingSettings = pricingSettingsStore.settings.value,
+      )
+      showMessage("Foto guardada en \"${producto.nombre}\"")
+    }
+  }
+
+  fun clearImageFromSavedProduct(producto: Producto) {
+    viewModelScope.launch {
+      repository.saveProducto(
+        producto = producto.copy(imagenRuta = null),
+        pricingSettings = pricingSettingsStore.settings.value,
+      )
+      showMessage("Foto eliminada del producto")
+    }
+  }
+
+  fun autoFetchMissingImagesForProveedor(proveedorId: Long) {
+    if (_batchImageSearch.value.isRunning) return
+    val pending = productos.value.filter {
+      it.proveedorId == proveedorId && it.nombre.isNotBlank() && ProductImageSearcher.needsIndividualPhoto(it.imagenRuta)
+    }
+    if (pending.isEmpty()) {
+      showMessage("Todos los productos de este proveedor ya tienen imagen")
+      return
+    }
+
+    batchImageSearchJob?.cancel()
+    batchImageSearchJob = viewModelScope.launch {
+      var found = 0
+      var processed = 0
+      _batchImageSearch.value = BatchImageSearchState(
+        isRunning = true,
+        proveedorId = proveedorId,
+        processed = 0,
+        total = pending.size,
+        found = 0,
+        currentProductName = pending.first().nombre,
+        forImportPreview = false,
+      )
+      try {
+        for (prod in pending) {
+          ensureActive()
+          _batchImageSearch.update {
+            it.copy(processed = processed, found = found, currentProductName = prod.nombre)
+          }
+          val candidates = runCatching {
+            productImageSearcher.searchCandidates(
+              productName = prod.nombre,
+              barcode = prod.codigo,
+              useExactQuery = false,
+              maxResults = 4,
+            )
+          }.getOrDefault(emptyList())
+
+          for (cand in candidates.take(3)) {
+            ensureActive()
+            val savedPath = runCatching {
+              productImageSearcher.downloadAndSaveProductImage(proveedorId, cand)
+            }.getOrNull()
+            if (savedPath != null) {
+              repository.saveProducto(
+                producto = prod.copy(imagenRuta = savedPath),
+                pricingSettings = pricingSettingsStore.settings.value,
+              )
+              found++
+              break
+            }
+          }
+          processed++
+          _batchImageSearch.update { it.copy(processed = processed, found = found) }
+          if (processed < pending.size) {
+            delay(280L)
+          }
+        }
+        showMessage("Fotos agregadas: $found de ${pending.size} producto(s)")
+      } catch (e: CancellationException) {
+        showMessage("Búsqueda detenida ($found foto(s) guardadas)")
+        throw e
+      } finally {
+        _batchImageSearch.value = BatchImageSearchState()
+      }
+    }
+  }
+
+  fun cancelBatchImageSearch() {
+    batchImageSearchJob?.cancel()
+    batchImageSearchJob = null
+    _batchImageSearch.value = BatchImageSearchState()
   }
 
   fun deleteCatalogo(catalogoId: Long, eliminarProductos: Boolean) {
@@ -1103,6 +1373,7 @@ class AppViewModel(
     fun factory(
       repository: PedidosRepository,
       catalogImporter: CatalogImporter,
+      productImageSearcher: ProductImageSearcher,
       aiSettingsStore: AiSettingsStore,
       geminiExtractor: GeminiCatalogExtractor,
       otaSettingsStore: OtaSettingsStore,
@@ -1118,6 +1389,7 @@ class AppViewModel(
           return AppViewModel(
             repository = repository,
             catalogImporter = catalogImporter,
+            productImageSearcher = productImageSearcher,
             aiSettingsStore = aiSettingsStore,
             geminiExtractor = geminiExtractor,
             otaSettingsStore = otaSettingsStore,

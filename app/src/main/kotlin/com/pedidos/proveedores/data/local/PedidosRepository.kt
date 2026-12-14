@@ -359,7 +359,7 @@ class SqlitePedidosRepository(
             newUnit
           }
           val finalCode = if (prevMatch.codigo.isBlank() && item.codigo.isNotBlank()) item.codigo.trim() else prevMatch.codigo
-          val finalImage = prevMatch.imagenRuta?.takeIf { it.isNotBlank() } ?: item.imagenRuta
+          val finalImage = item.imagenRuta?.takeIf { it.isNotBlank() } ?: prevMatch.imagenRuta
           val finalPrice = item.precio ?: prevMatch.precio
 
           val updValues = ContentValues().apply {
