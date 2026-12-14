@@ -42,13 +42,14 @@ import com.pedidos.proveedores.ui.theme.WhatsAppGreen
 @Composable
 fun WhatsAppPreviewDialog(
   pedido: Pedido,
+  currencySymbol: String = "$",
   onDismiss: () -> Unit,
   onCopy: (String) -> Unit,
   onSendWhatsApp: (message: String, incluirPrecios: Boolean) -> Unit,
 ) {
   var incluirPrecios by remember(pedido) { mutableStateOf(pedido.incluirPrecios) }
-  val message = remember(pedido, incluirPrecios) {
-    WhatsAppOrderFormatter.format(pedido, incluirPrecios)
+  val message = remember(pedido, incluirPrecios, currencySymbol) {
+    WhatsAppOrderFormatter.format(pedido, incluirPrecios, currencySymbol)
   }
 
   AlertDialog(

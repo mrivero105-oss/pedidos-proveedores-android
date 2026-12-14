@@ -2,6 +2,7 @@ package com.pedidos.proveedores
 
 import android.app.Application
 import com.pedidos.proveedores.data.local.AiSettingsStore
+import com.pedidos.proveedores.data.local.AppBackupManager
 import com.pedidos.proveedores.data.local.IsaacPosSettingsStore
 import com.pedidos.proveedores.data.local.OtaSettingsStore
 import com.pedidos.proveedores.data.local.PedidosDbHelper
@@ -19,7 +20,8 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 
 class AppContainer(app: Application) {
   private val dbHelper = PedidosDbHelper(app)
-  val repository: PedidosRepository = SqlitePedidosRepository(dbHelper)
+  val repository: PedidosRepository = SqlitePedidosRepository(dbHelper, app.filesDir)
+  val backupManager: AppBackupManager = AppBackupManager(app, dbHelper)
   val aiSettingsStore: AiSettingsStore = AiSettingsStore(app)
   val geminiExtractor: GeminiCatalogExtractor = GeminiCatalogExtractor()
   val catalogImporter: CatalogImporter = CatalogImporter(app, geminiExtractor)

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
@@ -85,6 +86,7 @@ fun ProveedoresScreen(
   onCycleTheme: () -> Unit = {},
   onOpenAiSettings: () -> Unit,
   onOpenOtaDialog: () -> Unit,
+  onOpenBackupDialog: () -> Unit = {},
   onOpenIsaacPos: () -> Unit,
   onSaveProveedor: (Proveedor) -> Unit,
   onOpenProveedor: (Long) -> Unit,
@@ -178,7 +180,15 @@ fun ProveedoresScreen(
             modifier = Modifier.size(20.dp),
           )
         }
-        IconButton(onClick = onOpenOtaDialog, modifier = Modifier.size(38.dp)) {
+        IconButton(onClick = onOpenBackupDialog, modifier = Modifier.size(36.dp)) {
+          Icon(
+            imageVector = Icons.Rounded.Backup,
+            contentDescription = "Respaldo y restauración",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(19.dp),
+          )
+        }
+        IconButton(onClick = onOpenOtaDialog, modifier = Modifier.size(36.dp)) {
           Icon(
             imageVector = Icons.Rounded.SystemUpdate,
             contentDescription = "Actualizaciones OTA",

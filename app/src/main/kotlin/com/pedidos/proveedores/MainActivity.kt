@@ -15,13 +15,17 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pedidos.proveedores.data.local.AppThemeMode
 import com.pedidos.proveedores.domain.parser.PendingSharedPayload
 import com.pedidos.proveedores.domain.parser.SharedInboxStaging
 import com.pedidos.proveedores.ui.AppViewModel
 import com.pedidos.proveedores.ui.theme.PedidosProveedoresTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -67,6 +71,7 @@ class MainActivity : ComponentActivity() {
           val appViewModel: AppViewModel = viewModel(
             factory = AppViewModel.factory(
               repository = container.repository,
+              backupManager = container.backupManager,
               catalogImporter = container.catalogImporter,
               productImageSearcher = container.productImageSearcher,
               aiSettingsStore = container.aiSettingsStore,
@@ -104,11 +109,16 @@ class MainActivity : ComponentActivity() {
     if (incoming == null) return
     val action = incoming.action
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
-    val staged = SharedInboxStaging.extractFromIntent(this, incoming)
-    if (staged != null) {
-      pendingSharedPayload.value = staged
-      // Limpiar la acción para evitar re-procesar al rotar pantalla
-      incoming.action = Intent.ACTION_MAIN
+    val copy = Intent(incoming)
+    // Limpiar la acción de inmediato para evitar re-procesar al rotar pantalla
+    incoming.action = Intent.ACTION_MAIN
+    lifecycleScope.launch {
+      val staged = withContext(Dispatchers.IO) {
+        SharedInboxStaging.extractFromIntent(this@MainActivity, copy)
+      }
+      if (staged != null) {
+        pendingSharedPayload.value = staged
+      }
     }
   }
 }

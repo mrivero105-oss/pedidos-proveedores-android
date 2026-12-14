@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 sealed interface PendingSharedPayload {
   val previewTitle: String
@@ -65,6 +66,7 @@ object SharedInboxStaging {
       Intent.ACTION_SEND -> {
         val streamUri = getParcelableUri(intent, Intent.EXTRA_STREAM)
         if (streamUri != null) {
+          cleanupOldInboxFiles(context)
           val staged = stageUriToCache(context, streamUri, mime) ?: return null
           val isImg = mime.startsWith("image/") || isImageName(staged.second)
           if (isImg) {
@@ -92,6 +94,7 @@ object SharedInboxStaging {
       Intent.ACTION_SEND_MULTIPLE -> {
         val uris = getParcelableUriList(intent, Intent.EXTRA_STREAM)
         if (uris.isEmpty()) return null
+        cleanupOldInboxFiles(context)
         val stagedPairs = uris.mapNotNull { uri -> stageUriToCache(context, uri, mime) }
         if (stagedPairs.isEmpty()) return null
         if (stagedPairs.size == 1 && !mime.startsWith("image/") && !isImageName(stagedPairs.first().second)) {
@@ -114,23 +117,48 @@ object SharedInboxStaging {
     }
   }
 
+  fun cleanupPayload(payload: PendingSharedPayload) {
+    val uris = when (payload) {
+      is PendingSharedPayload.SingleFile -> listOf(payload.stagedUri)
+      is PendingSharedPayload.MultipleImages -> payload.stagedUris
+      is PendingSharedPayload.PlainText -> emptyList()
+    }
+    uris.forEach { uri ->
+      if (uri.scheme == "file") {
+        uri.path?.let { p -> runCatching { File(p).delete() } }
+      }
+    }
+  }
+
+  private fun cleanupOldInboxFiles(context: Context) {
+    val inboxDir = File(context.cacheDir, "shared_inbox")
+    if (!inboxDir.exists()) return
+    val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+    inboxDir.listFiles()?.forEach { f ->
+      if (f.lastModified() < cutoff) runCatching { f.delete() }
+    }
+  }
+
   private fun stageUriToCache(context: Context, sourceUri: Uri, fallbackMime: String): Pair<Uri, String>? {
+    var destFile: File? = null
     return runCatching {
       val displayName = resolveName(context, sourceUri, fallbackMime)
       val inboxDir = File(context.cacheDir, "shared_inbox").apply { mkdirs() }
-      // Limpiar archivos temporales antiguos (> 24 h)
-      val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
-      inboxDir.listFiles()?.forEach { f ->
-        if (f.lastModified() < cutoff) runCatching { f.delete() }
-      }
       val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
-      val destFile = File(inboxDir, "${System.currentTimeMillis()}_$safeName")
+      val unique = UUID.randomUUID().toString().take(8)
+      val target = File(inboxDir, "${System.currentTimeMillis()}_${unique}_$safeName")
+      destFile = target
       context.contentResolver.openInputStream(sourceUri)?.use { input ->
-        FileOutputStream(destFile).use { output ->
+        FileOutputStream(target).use { output ->
           input.copyTo(output)
         }
-      } ?: return null
-      Uri.fromFile(destFile) to displayName
+      } ?: run {
+        runCatching { target.delete() }
+        return null
+      }
+      Uri.fromFile(target) to displayName
+    }.onFailure {
+      destFile?.let { runCatching { it.delete() } }
     }.getOrNull()
   }
 

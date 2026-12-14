@@ -7,12 +7,12 @@ import java.util.Locale
 object PriceParser {
 
   private val currencyPrefixRegex = Regex(
-    """(?i)^(usd|us\${'$'}|u\${'$'}s|ars|mxn|cop|clp|pen|uyu|bs\.?|s/|eur|€|\${'$'}|£)\s*"""
+    """(?i)^(usd|us\${'$'}|u\${'$'}s|ves|ref\.?|ars|mxn|cop|clp|pen|uyu|bs\.?[sd]?|s/|eur|€|\${'$'}|£)\s*"""
   )
   private val currencySuffixRegex = Regex(
-    """(?i)\s*(usd|ars|mxn|cop|clp|pen|uyu|bs\.?|eur|€|\${'$'}|£)$"""
+    """(?i)\s*(usd|us\${'$'}|ves|ref\.?|ars|mxn|cop|clp|pen|uyu|bs\.?[sd]?|eur|€|\${'$'}|£)$"""
   )
-  private val numericCandidateRegex = Regex("""^\d{1,3}([.,]\d{3})*([.,]\d{1,4})?$|^\d+([.,]\d{1,4})?$""")
+  private val numericCandidateRegex = Regex("""^\d{1,3}([.,]\d{3})*([.,]\d{1,4})?$|^\d+([.,]\d{1,8})?$""")
 
   /**
    * Parsea precios en formatos habituales de América Latina, España y EE. UU.:
@@ -52,8 +52,8 @@ object PriceParser {
         val digitsAfter = cleaned.length - lastComma - 1
         if (commaCount == 1 && digitsAfter in 1..2) {
           cleaned.replace(",", ".")
-        } else if (digitsAfter == 3 && cleaned.substring(0, lastComma).length in 1..3) {
-          // Ej: 1,500 o 12,500 -> miles
+        } else if (digitsAfter == 3 && cleaned.substring(0, lastComma).length in 1..3 && cleaned.substring(0, lastComma) != "0") {
+          // Ej: 1,500 o 12,500 -> miles (pero "0,500" -> 0.5)
           cleaned.replace(",", "")
         } else if (commaCount > 1) {
           cleaned.replace(",", "")
@@ -82,13 +82,13 @@ object PriceParser {
     return if (value >= 0.0 && value.isFinite()) value else null
   }
 
-  fun formatCurrency(amount: Double): String {
+  fun formatCurrency(amount: Double, symbol: String = "$"): String {
     val symbols = DecimalFormatSymbols(Locale.forLanguageTag("es-ES")).apply {
       groupingSeparator = '.'
       decimalSeparator = ','
     }
     val formatter = DecimalFormat("#,##0.00", symbols)
-    return "$${formatter.format(amount)}"
+    return "$symbol${formatter.format(amount)}"
   }
 
   fun formatQuantity(quantity: Double): String {

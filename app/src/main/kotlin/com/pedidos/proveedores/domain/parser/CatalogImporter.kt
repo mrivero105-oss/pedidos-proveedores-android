@@ -360,6 +360,8 @@ class CatalogImporter(
       thumbsDir = thumbsDir,
       filePrefix = "prod_${System.currentTimeMillis()}",
     )
+    // Solo se utiliza la miniatura; eliminar la copia grande evita fugas de almacenamiento
+    runCatching { pair.fullImageFile.delete() }
     pair.thumbFile.absolutePath
   }
 

@@ -48,7 +48,7 @@ class OtaUpdater(private val context: Context) {
       connectTimeout = 15_000
       readTimeout = 20_000
       setRequestProperty("Accept", "application/vnd.github+json")
-      setRequestProperty("User-Agent", "PedidosProveedores-Android/$currentVersionName")
+      setRequestProperty("User-Agent", "IsaacOrders-Android/$currentVersionName")
     }
 
     try {
@@ -175,11 +175,14 @@ class OtaUpdater(private val context: Context) {
   private fun openFollowingRedirects(startUrl: String): HttpURLConnection {
     var currentUrl = startUrl
     repeat(5) {
+      require(currentUrl.startsWith("https://", ignoreCase = true)) {
+        "Por seguridad, la descarga OTA solo permite conexiones HTTPS."
+      }
       val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
         instanceFollowRedirects = false
         connectTimeout = 20_000
         readTimeout = 60_000
-        setRequestProperty("User-Agent", "PedidosProveedores-Android")
+        setRequestProperty("User-Agent", "IsaacOrders-Android")
       }
       val code = conn.responseCode
       if (code in listOf(301, 302, 303, 307, 308)) {

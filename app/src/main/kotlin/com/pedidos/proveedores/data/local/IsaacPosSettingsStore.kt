@@ -32,11 +32,16 @@ class IsaacPosSettingsStore(context: Context) {
 
   private fun load(): IsaacPosSettings {
     val lastSync = prefs.getLong(KEY_LAST_SYNC, -1L).takeIf { it > 0L }
+    val rawStoredKey = prefs.getString(KEY_API_KEY, "").orEmpty()
+    val plainKey = SecureSecretBox.decrypt(rawStoredKey)
+    if (plainKey.isNotBlank() && !SecureSecretBox.isEncrypted(rawStoredKey)) {
+      prefs.edit().putString(KEY_API_KEY, SecureSecretBox.encrypt(plainKey)).apply()
+    }
     return IsaacPosSettings(
       supabaseUrl = prefs.getString(KEY_URL, IsaacPosSettings.DEFAULT_SUPABASE_URL)
         ?.takeIf { it.isNotBlank() }
         ?: IsaacPosSettings.DEFAULT_SUPABASE_URL,
-      publishableKey = prefs.getString(KEY_API_KEY, "").orEmpty(),
+      publishableKey = plainKey,
       lowStockThreshold = prefs.getFloat(KEY_LOW_STOCK, 5f).toDouble(),
       lastSyncMillis = lastSync,
     )
@@ -46,9 +51,10 @@ class IsaacPosSettingsStore(context: Context) {
     val cleanUrl = supabaseUrl.trim().trimEnd('/').ifBlank { IsaacPosSettings.DEFAULT_SUPABASE_URL }
     val cleanKey = publishableKey.trim()
     val cleanThreshold = lowStockThreshold.coerceAtLeast(0.0)
+    val storedKey = if (cleanKey.isNotBlank()) SecureSecretBox.encrypt(cleanKey) else ""
     prefs.edit()
       .putString(KEY_URL, cleanUrl)
-      .putString(KEY_API_KEY, cleanKey)
+      .putString(KEY_API_KEY, storedKey)
       .putFloat(KEY_LOW_STOCK, cleanThreshold.toFloat())
       .apply()
     _settings.value = _settings.value.copy(

@@ -8,7 +8,11 @@ import java.util.Locale
 
 object WhatsAppOrderFormatter {
 
-  fun format(pedido: Pedido, incluirPrecios: Boolean = pedido.incluirPrecios): String {
+  fun format(
+    pedido: Pedido,
+    incluirPrecios: Boolean = pedido.incluirPrecios,
+    currencySymbol: String = "$",
+  ): String {
     val dateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.forLanguageTag("es-ES"))
     val fechaTexto = dateFormat.format(Date(pedido.creadoEn))
 
@@ -25,8 +29,8 @@ object WhatsAppOrderFormatter {
         val qtyStr = PriceParser.formatQuantity(item.cantidad)
         val unitStr = item.unidad.ifBlank { "u" }
         val pricePart = if (incluirPrecios && item.precioUnitario != null) {
-          val unitPrice = PriceParser.formatCurrency(item.precioUnitario)
-          val subtotal = PriceParser.formatCurrency(item.precioUnitario * item.cantidad)
+          val unitPrice = PriceParser.formatCurrency(item.precioUnitario, currencySymbol)
+          val subtotal = PriceParser.formatCurrency(item.precioUnitario * item.cantidad, currencySymbol)
           " × $unitPrice = $subtotal"
         } else {
           ""
@@ -39,7 +43,7 @@ object WhatsAppOrderFormatter {
       appendLine("*Ítems:* ${pedido.items.size} (Total cant.: $totalUnits)")
 
       if (incluirPrecios && pedido.totalEstimado != null) {
-        appendLine("*Total estimado:* ${PriceParser.formatCurrency(pedido.totalEstimado!!)}")
+        appendLine("*Total estimado:* ${PriceParser.formatCurrency(pedido.totalEstimado!!, currencySymbol)}")
       }
 
       if (pedido.notas.isNotBlank()) {
@@ -51,14 +55,23 @@ object WhatsAppOrderFormatter {
 
   private val veLocalWithZero = Regex("^0(412|414|416|424|426)\\d{7}$")
   private val veLocalWithoutZero = Regex("^(412|414|416|424|426)\\d{7}$")
+  private val veIntlWithTrunkZero = Regex("^580(412|414|416|424|426)(\\d{7})$")
 
   /**
    * Limpia un número telefónico dejando solo dígitos para la URL wa.me / api.whatsapp.com.
-   * Normaliza automáticamente móviles venezolanos locales (0412/0414/0416/0424/0426 -> 58...).
+   * Normaliza automáticamente móviles venezolanos locales (0412/0414/0416/0424/0426 -> 58...)
+   * y corrige el formato erróneo común "+58 0414..." / "0058414...".
    */
   fun sanitizePhone(rawPhone: String): String {
-    val digits = rawPhone.filter { it.isDigit() }
+    var digits = rawPhone.filter { it.isDigit() }
+    if (digits.startsWith("00") && digits.length > 10) {
+      digits = digits.drop(2)
+    }
     return when {
+      veIntlWithTrunkZero.matches(digits) -> {
+        val m = veIntlWithTrunkZero.matchEntire(digits)!!
+        "58${m.groupValues[1]}${m.groupValues[2]}"
+      }
       veLocalWithZero.matches(digits) -> "58${digits.drop(1)}"
       veLocalWithoutZero.matches(digits) -> "58$digits"
       else -> digits

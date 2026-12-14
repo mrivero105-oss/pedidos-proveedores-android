@@ -7,15 +7,19 @@ import android.os.ParcelFileDescriptor
 import android.util.Base64
 import com.pedidos.proveedores.data.local.AiSettings
 import com.pedidos.proveedores.domain.model.ProductoImportado
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.URLEncoder
 
 /**
  * Extrae productos de catálogos PDF e imágenes (JPG/PNG/WebP) con máxima precisión visual
@@ -110,18 +114,24 @@ class GeminiCatalogExtractor {
 
           val batchImages = mutableListOf<Pair<Int, String>>()
           for (idx in pageIdx until endExclusive) {
+            ensureActive()
             renderer.openPage(idx).use { page ->
-              val targetW = 1100
-              val targetH = (page.height * (targetW.toFloat() / page.width)).toInt().coerceAtLeast(1)
+              val safeW = page.width.coerceAtLeast(1)
+              val safeH = page.height.coerceAtLeast(1)
+              val scale = minOf(1100f / safeW, 1800f / safeH)
+              val targetW = (safeW * scale).toInt().coerceAtLeast(1)
+              val targetH = (safeH * scale).toInt().coerceAtLeast(1)
               val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-              bmp.eraseColor(Color.WHITE)
-              page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-
-              val baos = ByteArrayOutputStream()
-              bmp.compress(Bitmap.CompressFormat.JPEG, 78, baos)
-              bmp.recycle()
-              val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-              batchImages.add((idx + 1) to b64)
+              try {
+                bmp.eraseColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                val baos = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+                val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                batchImages.add((idx + 1) to b64)
+              } finally {
+                bmp.recycle()
+              }
             }
           }
 
@@ -144,7 +154,28 @@ class GeminiCatalogExtractor {
               }
             }
           }.onFailure { err ->
-            failedBatches.add("Págs. ${pageNumbers.first}-${pageNumbers.last}: ${err.message}")
+            if (err is CancellationException) throw err
+            // Si el lote de varias páginas se truncó por MAX_TOKENS, reintentar página por página
+            if (err is OutputTruncatedException && batchImages.size > 1) {
+              for (singlePage in batchImages) {
+                ensureActive()
+                onProgress(singlePage.first, totalPages, "Página ${singlePage.first} densa: extrayendo individualmente...")
+                val singleRes = callGeminiWithRetry(cleanKey, model, listOf(singlePage))
+                singleRes.onSuccess { txt ->
+                  val parsed = GeminiResponseParser.parseProductsJson(txt, defaultPage = singlePage.first, startTempId = nextTempId)
+                  for (item in parsed) {
+                    val key = "${item.codigo.lowercase()}|${item.nombre.lowercase()}|${item.unidad.lowercase()}"
+                    if (seenKeys.add(key)) allProducts.add(item.copy(tempId = nextTempId++))
+                  }
+                }.onFailure { sErr ->
+                  if (sErr is CancellationException) throw sErr
+                  failedBatches.add("Pág. ${singlePage.first}: ${sErr.message}")
+                }
+                delay(800L)
+              }
+            } else {
+              failedBatches.add("Págs. ${pageNumbers.first}-${pageNumbers.last}: ${err.message}")
+            }
           }
 
           pageIdx = endExclusive
@@ -228,7 +259,27 @@ class GeminiCatalogExtractor {
             }
           }
         }.onFailure { err ->
-          failedBatches.add("Imágenes ${idx + 1}-$endExclusive: ${err.message}")
+          if (err is CancellationException) throw err
+          if (err is OutputTruncatedException && batchImages.size > 1) {
+            for (singleImg in batchImages) {
+              ensureActive()
+              onProgress(singleImg.first, total, "Imagen ${singleImg.first} densa: extrayendo individualmente...")
+              val singleRes = callGeminiWithRetry(cleanKey, model, listOf(singleImg))
+              singleRes.onSuccess { txt ->
+                val parsed = GeminiResponseParser.parseProductsJson(txt, defaultPage = singleImg.first, startTempId = nextTempId)
+                for (item in parsed) {
+                  val key = "${item.codigo.lowercase()}|${item.nombre.lowercase()}|${item.unidad.lowercase()}"
+                  if (seenKeys.add(key)) allProducts.add(item.copy(tempId = nextTempId++))
+                }
+              }.onFailure { sErr ->
+                if (sErr is CancellationException) throw sErr
+                failedBatches.add("Imagen ${singleImg.first}: ${sErr.message}")
+              }
+              delay(800L)
+            }
+          } else {
+            failedBatches.add("Imágenes ${idx + 1}-$endExclusive: ${err.message}")
+          }
         }
       }
 
@@ -268,31 +319,68 @@ class GeminiCatalogExtractor {
     require(cleanKey.isNotEmpty()) { "Configura primero tu clave API gratuita de Gemini." }
     require(rawText.isNotBlank()) { "El texto está vacío." }
 
-    onProgress(1, 1, "Analizando lista de WhatsApp con IA Gemini...")
-    val payload = buildPlainTextRequestPayload(rawText.take(24_000))
-    val result = callGeminiPayloadWithRetry(apiKey = cleanKey, model = model, payload = payload)
+    val chunks = splitTextIntoChunks(rawText, maxCharsPerChunk = 14_000)
+    val allProducts = mutableListOf<ProductoImportado>()
+    val seenKeys = mutableSetOf<String>()
+    var nextTempId = 1
+    var lastError: String? = null
 
-    result.fold(
-      onSuccess = { modelText ->
+    for ((chunkIdx, chunk) in chunks.withIndex()) {
+      ensureActive()
+      onProgress(
+        chunkIdx + 1,
+        chunks.size,
+        if (chunks.size == 1) "Analizando lista de WhatsApp con IA Gemini..."
+        else "Analizando bloque ${chunkIdx + 1} de ${chunks.size} con IA Gemini...",
+      )
+      val payload = buildPlainTextRequestPayload(chunk)
+      val result = callGeminiPayloadWithRetry(apiKey = cleanKey, model = model, payload = payload)
+      result.onSuccess { modelText ->
         val parsed = GeminiResponseParser.parseProductsJson(
           rawModelText = modelText,
           defaultPage = 1,
-          startTempId = 1,
+          startTempId = nextTempId,
         )
-        GeminiExtractResult(
-          productos = parsed,
-          paginasProcesadas = 1,
-          advertencia = if (parsed.isEmpty()) "La IA analizó el mensaje y no encontró productos con precio." else null,
-        )
-      },
-      onFailure = { err ->
-        GeminiExtractResult(
-          productos = emptyList(),
-          paginasProcesadas = 1,
-          advertencia = "No se pudo analizar con Gemini: ${err.localizedMessage ?: "error temporal"}",
-        )
-      },
+        for (item in parsed) {
+          val key = "${item.codigo.lowercase()}|${item.nombre.lowercase()}|${item.unidad.lowercase()}"
+          if (seenKeys.add(key)) {
+            allProducts.add(item.copy(tempId = nextTempId++))
+          }
+        }
+      }.onFailure { err ->
+        if (err is CancellationException) throw err
+        lastError = err.localizedMessage ?: "error temporal"
+      }
+      if (chunkIdx + 1 < chunks.size) delay(900L)
+    }
+
+    val warning = when {
+      lastError != null && allProducts.isEmpty() -> "No se pudo analizar con Gemini: $lastError"
+      lastError != null -> "Parte de la lista falló ($lastError). Revisa los productos detectados."
+      allProducts.isEmpty() -> "La IA analizó el mensaje y no encontró productos con precio."
+      else -> null
+    }
+    GeminiExtractResult(
+      productos = allProducts,
+      paginasProcesadas = chunks.size,
+      advertencia = warning,
     )
+  }
+
+  private fun splitTextIntoChunks(rawText: String, maxCharsPerChunk: Int): List<String> {
+    if (rawText.length <= maxCharsPerChunk) return listOf(rawText)
+    val chunks = mutableListOf<String>()
+    val sb = StringBuilder()
+    for (line in rawText.lineSequence()) {
+      if (sb.length + line.length + 1 > maxCharsPerChunk && sb.isNotEmpty()) {
+        chunks.add(sb.toString())
+        sb.clear()
+      }
+      if (sb.isNotEmpty()) sb.append('\n')
+      sb.append(line)
+    }
+    if (sb.isNotEmpty()) chunks.add(sb.toString())
+    return chunks.ifEmpty { listOf(rawText.take(maxCharsPerChunk)) }
   }
 
   private suspend fun callGeminiWithRetry(
@@ -313,18 +401,26 @@ class GeminiCatalogExtractor {
     var lastError: Throwable? = null
 
     for (candidate in candidates) {
-      for (attempt in 0..1) {
+      for (attempt in 0..2) {
         try {
           val responseText = postGenerateContent(apiKey, candidate, payload)
           return Result.success(responseText)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: OutputTruncatedException) {
+          return Result.failure(e)
         } catch (e: ModelUnavailableException) {
           lastError = e
           break // Pasar inmediatamente al siguiente modelo de respaldo
         } catch (e: TransientGeminiException) {
           lastError = e
-          if (attempt == 0) {
-            delay(3000L)
+          if (attempt < 2) {
+            val waitMs = e.retryAfterMs ?: (3000L * (1 shl attempt))
+            delay(waitMs.coerceIn(2000L, 20_000L))
           }
+        } catch (e: SocketTimeoutException) {
+          lastError = e
+          if (attempt < 2) delay(3000L)
         } catch (e: Exception) {
           return Result.failure(e)
         }
@@ -387,7 +483,7 @@ class GeminiCatalogExtractor {
       .put(
         "generationConfig",
         JSONObject()
-          .put("temperature", 0.0)
+          .put("maxOutputTokens", 32768)
           .put("responseMimeType", "application/json")
           .put("responseSchema", schema),
       )
@@ -458,35 +554,42 @@ class GeminiCatalogExtractor {
       .put(
         "generationConfig",
         JSONObject()
-          .put("temperature", 0.0)
+          .put("maxOutputTokens", 32768)
           .put("responseMimeType", "application/json")
           .put("responseSchema", schema),
       )
   }
 
   private fun postGenerateContent(apiKey: String, model: String, body: JSONObject): String {
-    val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+    val safeModel = URLEncoder.encode(model.trim(), "UTF-8")
+    val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent"
     val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
       requestMethod = "POST"
       connectTimeout = 20_000
       readTimeout = 90_000
       doOutput = true
       setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+      setRequestProperty("x-goog-api-key", apiKey)
     }
 
     try {
-      conn.outputStream.use { os ->
-        os.write(body.toString().toByteArray(Charsets.UTF_8))
+      conn.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+        writer.write(body.toString())
       }
 
       val status = conn.responseCode
       val stream = if (status in 200..299) conn.inputStream else conn.errorStream
       val rawResponse = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 
-      if (status == 429 || status == 503) {
+      if (status in setOf(408, 429, 500, 502, 503, 504)) {
+        val retryAfterSec = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
         throw TransientGeminiException(
-          if (status == 429) "Cuota temporal de Gemini alcanzada (HTTP 429)."
-          else "Alta demanda temporal en $model (HTTP 503)."
+          message = when (status) {
+            429 -> "Cuota temporal de Gemini alcanzada (HTTP 429)."
+            503 -> "Alta demanda temporal en $model (HTTP 503)."
+            else -> "Error temporal de servidor en $model (HTTP $status)."
+          },
+          retryAfterMs = retryAfterSec?.let { it * 1000L },
         )
       }
       if (status == 404) {
@@ -505,10 +608,17 @@ class GeminiCatalogExtractor {
       val root = JSONObject(rawResponse)
       val candidates = root.optJSONArray("candidates") ?: return ""
       if (candidates.length() == 0) return ""
-      val parts = candidates.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts") ?: return ""
+      val firstCand = candidates.getJSONObject(0)
+      val finishReason = firstCand.optString("finishReason", "")
+      if (finishReason.equals("MAX_TOKENS", ignoreCase = true)) {
+        throw OutputTruncatedException("La respuesta superó el límite de salida para este lote.")
+      }
+      val parts = firstCand.optJSONObject("content")?.optJSONArray("parts") ?: return ""
       val sb = StringBuilder()
       for (i in 0 until parts.length()) {
-        val t = parts.getJSONObject(i).optString("text", "")
+        val part = parts.getJSONObject(i)
+        if (part.optBoolean("thought", false)) continue
+        val t = part.optString("text", "")
         if (t.isNotEmpty()) sb.append(t)
       }
       return sb.toString()
@@ -517,6 +627,10 @@ class GeminiCatalogExtractor {
     }
   }
 
-  private class TransientGeminiException(message: String) : Exception(message)
+  private class TransientGeminiException(
+    message: String,
+    val retryAfterMs: Long? = null,
+  ) : Exception(message)
   private class ModelUnavailableException(message: String) : Exception(message)
+  private class OutputTruncatedException(message: String) : Exception(message)
 }

@@ -36,15 +36,18 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.pedidos.proveedores.data.local.AppThemeMode
+import com.pedidos.proveedores.domain.model.MonedaCatalogo
 import com.pedidos.proveedores.domain.model.Pedido
 import com.pedidos.proveedores.domain.model.PedidoEstado
 import com.pedidos.proveedores.domain.parser.PendingSharedPayload
+import com.pedidos.proveedores.domain.parser.SharedInboxStaging
 import com.pedidos.proveedores.domain.pricing.PricingIntelligenceEngine
 import com.pedidos.proveedores.domain.whatsapp.WhatsAppOrderFormatter
 import com.pedidos.proveedores.domain.whatsapp.WhatsAppSender
 import com.pedidos.proveedores.ui.AppViewModel
 import com.pedidos.proveedores.ui.OtaUiState
 import com.pedidos.proveedores.ui.components.AiSettingsDialog
+import com.pedidos.proveedores.ui.components.BackupRestoreDialog
 import com.pedidos.proveedores.ui.components.OtaUpdateDialog
 import com.pedidos.proveedores.ui.components.SharedProviderPickerDialog
 import com.pedidos.proveedores.ui.components.WhatsAppPreviewDialog
@@ -97,6 +100,8 @@ fun MainNavigation(
   val pricingSettings by viewModel.pricingSettings.collectAsState()
   val bcvRefreshing by viewModel.bcvRefreshing.collectAsState()
   val batchImageSearch by viewModel.batchImageSearch.collectAsState()
+  val backupRunning by viewModel.backupRunning.collectAsState()
+  val backupStatusMessage by viewModel.backupStatusMessage.collectAsState()
 
   val pricingSummary = remember(
     proveedores,
@@ -120,6 +125,18 @@ fun MainNavigation(
   var whatsAppDialogPedido by remember { mutableStateOf<Pair<Pedido, Boolean>?>(null) }
   var showAiSettingsDialog by remember { mutableStateOf(false) }
   var showOtaDialog by remember { mutableStateOf(false) }
+  var showBackupDialog by remember { mutableStateOf(false) }
+
+  fun currencySymbolForPedido(pedido: Pedido): String {
+    val catsById = catalogos.associateBy { it.id }
+    val prodsById = productos.associateBy { it.id }
+    val monedas = pedido.items.mapNotNull { item ->
+      val catId = item.productoId?.let { prodsById[it]?.catalogoId }
+      catId?.let { catsById[it]?.moneda }
+    }
+    val allVes = monedas.isNotEmpty() && monedas.all { it == MonedaCatalogo.VES }
+    return if (allVes) "Bs. " else "$"
+  }
 
   val otaAvailableTag = when (val s = otaState) {
     is OtaUiState.UpdateAvailable -> s.release.tagName
@@ -207,6 +224,10 @@ fun MainNavigation(
                     showAiSettingsDialog = true
                   },
                   onOpenOtaDialog = { showOtaDialog = true },
+                  onOpenBackupDialog = {
+                    viewModel.resetBackupFeedback()
+                    showBackupDialog = true
+                  },
                   onOpenIsaacPos = { backStack.add(IsaacPosSyncRoute) },
                   onSaveProveedor = { prov ->
                     viewModel.saveProveedor(prov) { newId ->
@@ -475,7 +496,7 @@ fun MainNavigation(
               onUpdateEstado = { estado -> viewModel.updatePedidoEstado(route.pedidoId, estado) },
               onOpenWhatsAppPreview = { p -> whatsAppDialogPedido = p to false },
               onCopyOrderText = { p ->
-                val text = WhatsAppOrderFormatter.format(p, p.incluirPrecios)
+                val text = WhatsAppOrderFormatter.format(p, p.incluirPrecios, currencySymbolForPedido(p))
                 WhatsAppSender.copyToClipboard(context, text)
                 viewModel.showMessage("Pedido copiado al portapapeles")
               },
@@ -530,6 +551,16 @@ fun MainNavigation(
     )
   }
 
+  if (showBackupDialog) {
+    BackupRestoreDialog(
+      isRunning = backupRunning,
+      statusMessage = backupStatusMessage,
+      onExportBackup = { uri -> viewModel.exportFullBackup(uri) },
+      onRestoreBackup = { uri -> viewModel.restoreFullBackup(uri) },
+      onDismiss = { showBackupDialog = false },
+    )
+  }
+
   pendingSharedPayload?.let { payload ->
     fun launchPayloadForProvider(provId: Long) {
       onConsumeSharedPayload()
@@ -553,13 +584,17 @@ fun MainNavigation(
           launchPayloadForProvider(newId)
         }
       },
-      onDismiss = onConsumeSharedPayload,
+      onDismiss = {
+        SharedInboxStaging.cleanupPayload(payload)
+        onConsumeSharedPayload()
+      },
     )
   }
 
   whatsAppDialogPedido?.let { (pedido, isFromDraft) ->
     WhatsAppPreviewDialog(
       pedido = pedido,
+      currencySymbol = currencySymbolForPedido(pedido),
       onDismiss = { whatsAppDialogPedido = null },
       onCopy = { msg ->
         WhatsAppSender.copyToClipboard(context, msg)

@@ -135,9 +135,11 @@ object PricingIntelligenceEngine {
   private val leadingMultiplierRegex = Regex("""(?i)^\s*[x×*]\s*(\d{1,4})\b""")
   private val inlineUnitsRegex = Regex("""(?i)\b(\d{1,4})\s*(?:und|unid|unidades|u\.?|pzas|piezas|sobres|latas|botellas)\b""")
   private val namePackWithMeasureRegex = Regex("""(?i)\b(\d{1,3})\s*[x×*]\s*\d+(?:[.,]\d+)?\s*(?:ml|cc|grs?|g|kg|l|lt|lts|oz)\b""")
-  private val nameTrailingMultiplierRegex = Regex("""(?i)\b[x×*]\s*(\d{1,3})\b""")
+  private val nameTrailingMultiplierRegex = Regex("""(?i)(?:(?<=\s)|^|\b)[x×*]\s*(\d{1,3})\b""")
   private val nameParenthesizedCountRegex = Regex("""\((\d{1,3})\)""")
   private val taxableTokenRegex = Regex("""(?i)(?:\(\s*g\s*\)|\[\s*g\s*]|\+\s*iva\b|\bgravado\b)""")
+  private val combiningMarksRegex = Regex("\\p{InCombiningDiacriticalMarks}+")
+  private val nonAlnumRegex = Regex("[^a-z0-9]+")
 
   fun detectIsTaxable(producto: Producto, posProduct: IsaacPosProducto?): TaxDetection {
     if (producto.esGravado != null) {
@@ -369,11 +371,18 @@ object PricingIntelligenceEngine {
     val proveedorById = proveedores.associateBy { it.id }
     val catalogoById = catalogos.associateBy { it.id }
     val posById = posProducts.associateBy { it.productoId }
+    val posByBarcode = posProducts
+      .mapNotNull { pos ->
+        val digits = pos.codigoBarra.filter { it.isDigit() }
+        if (digits.length in 8..14) digits to pos else null
+      }
+      .toMap()
 
     val allOffers = productos.mapNotNull { prod ->
       val prov = proveedorById[prod.proveedorId] ?: return@mapNotNull null
       val cat = prod.catalogoId?.let { catalogoById[it] }
       val pos = prod.isaacPosId?.let { posById[it] }
+        ?: prod.codigo.filter { it.isDigit() }.takeIf { it.length in 8..14 }?.let { posByBarcode[it] }
       evaluateOffer(
         producto = prod,
         proveedor = prov,
@@ -544,8 +553,8 @@ object PricingIntelligenceEngine {
       if (key in excludedKeys) continue
       val sorted = offers.sortedBy { it.effectiveUnitCostUsd!! }
       val cheapest = sorted.first()
-      val stock = cheapest.stockPos
-      val stockMin = cheapest.posProduct?.stockMinimo ?: lowStockThreshold
+      val stock = sorted.firstNotNullOfOrNull { it.stockPos }
+      val stockMin = sorted.firstNotNullOfOrNull { it.posProduct?.stockMinimo } ?: lowStockThreshold
       val effectiveThreshold = maxOf(lowStockThreshold, stockMin)
 
       if (onlyLowStock) {
@@ -655,6 +664,10 @@ object PricingIntelligenceEngine {
   fun canonicalKeyFor(producto: Producto, posProduct: IsaacPosProducto?): String {
     val posId = posProduct?.productoId ?: producto.isaacPosId
     if (!posId.isNullOrBlank()) return "pos:$posId"
+    val digitsBarcode = producto.codigo.filter { it.isDigit() }
+    if (digitsBarcode.length in 8..14 && digitsBarcode.length == producto.codigo.filter { it.isLetterOrDigit() }.length) {
+      return "ean:$digitsBarcode"
+    }
     val cleanCode = producto.codigo.filter { it.isLetterOrDigit() }.lowercase()
     if (cleanCode.length >= 6) return "code:$cleanCode"
     return "local:${producto.id}"
@@ -680,8 +693,8 @@ object PricingIntelligenceEngine {
   private fun normalizeKey(raw: String): String {
     val decomposed = Normalizer.normalize(raw.trim().lowercase(), Normalizer.Form.NFD)
     return decomposed
-      .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-      .replace(Regex("[^a-z0-9]+"), " ")
+      .replace(combiningMarksRegex, "")
+      .replace(nonAlnumRegex, " ")
       .trim()
   }
 }

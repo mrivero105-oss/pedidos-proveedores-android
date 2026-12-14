@@ -77,9 +77,14 @@ interface PedidosRepository {
     tasaFijaBs: Double?,
     modoIva: ModoIvaCatalogo,
     porcentajeIva: Double,
+    pricingSettings: PricingSettings = PricingSettings(),
   )
 
   suspend fun deleteCatalogo(catalogoId: Long, eliminarProductosAsociados: Boolean)
+
+  fun setLowStockThreshold(threshold: Double)
+  suspend fun loadSavedOrderDraftJson(): String?
+  suspend fun saveOrderDraftJson(draftJson: String?)
 
   suspend fun syncIsaacPosProducts(
     remoteProducts: List<IsaacPosProducto>,
@@ -105,7 +110,42 @@ interface PedidosRepository {
 
 class SqlitePedidosRepository(
   private val dbHelper: PedidosDbHelper,
+  private val appFilesDir: File? = null,
 ) : PedidosRepository {
+
+  @Volatile
+  private var lowStockThreshold: Double = 5.0
+
+  override fun setLowStockThreshold(threshold: Double) {
+    lowStockThreshold = threshold.coerceAtLeast(0.0)
+  }
+
+  override suspend fun loadSavedOrderDraftJson(): String? = withContext(Dispatchers.IO) {
+    val db = dbHelper.readableDatabase
+    db.rawQuery("SELECT draft_json FROM order_draft WHERE id = 1", null).use { c ->
+      if (c.moveToFirst()) c.getString(0) else null
+    }
+  }
+
+  override suspend fun saveOrderDraftJson(draftJson: String?): Unit = withContext(Dispatchers.IO) {
+    val db = dbHelper.writableDatabase
+    if (draftJson.isNullOrBlank()) {
+      db.delete("order_draft", "id = 1", null)
+    } else {
+      val cv = ContentValues().apply {
+        put("id", 1)
+        put("draft_json", draftJson)
+        put("updated_at", System.currentTimeMillis())
+      }
+      db.insertWithOnConflict(
+        "order_draft",
+        null,
+        cv,
+        android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE,
+      )
+    }
+    Unit
+  }
 
   private val _proveedoresResumen = MutableStateFlow<List<ProveedorResumen>>(emptyList())
   override val proveedoresResumen: StateFlow<List<ProveedorResumen>> = _proveedoresResumen.asStateFlow()
@@ -170,6 +210,9 @@ class SqlitePedidosRepository(
     }
     db.delete("proveedores", "id = ?", arrayOf(proveedorId.toString()))
     pathsToDelete.distinct().forEach { path -> runCatching { File(path).delete() } }
+    appFilesDir?.let { base ->
+      runCatching { File(base, "catalogos/prov_$proveedorId").deleteRecursively() }
+    }
     reloadSync()
   }
 
@@ -272,7 +315,19 @@ class SqlitePedidosRepository(
   }
 
   override suspend fun deleteProducto(productoId: Long) = withContext(Dispatchers.IO) {
-    dbHelper.writableDatabase.delete("productos", "id = ?", arrayOf(productoId.toString()))
+    val db = dbHelper.writableDatabase
+    val imgPath = db.rawQuery("SELECT imagen_ruta FROM productos WHERE id = ?", arrayOf(productoId.toString())).use { c ->
+      if (c.moveToFirst()) c.getStringOrNull(0) else null
+    }
+    db.delete("productos", "id = ?", arrayOf(productoId.toString()))
+    if (!imgPath.isNullOrBlank()) {
+      val stillUsed = db.rawQuery("SELECT COUNT(*) FROM productos WHERE imagen_ruta = ?", arrayOf(imgPath)).use { c ->
+        if (c.moveToFirst()) c.getInt(0) > 0 else false
+      }
+      if (!stillUsed) {
+        runCatching { File(imgPath).delete() }
+      }
+    }
     reloadSync()
   }
 
@@ -517,16 +572,67 @@ class SqlitePedidosRepository(
     tasaFijaBs: Double?,
     modoIva: ModoIvaCatalogo,
     porcentajeIva: Double,
+    pricingSettings: PricingSettings,
   ) = withContext(Dispatchers.IO) {
     val db = dbHelper.writableDatabase
     val cleanTasaFija = tasaFijaBs?.takeIf { moneda == MonedaCatalogo.VES && it > 0.0 && it.isFinite() }
+    val safeIva = porcentajeIva.coerceIn(0.0, 50.0)
     val cv = ContentValues().apply {
       put("moneda", moneda.name)
       if (cleanTasaFija != null) put("tasa_fija_bs", cleanTasaFija) else putNull("tasa_fija_bs")
       put("modo_iva", modoIva.name)
-      put("porcentaje_iva", porcentajeIva.coerceIn(0.0, 50.0))
+      put("porcentaje_iva", safeIva)
     }
-    db.update("catalogos", cv, "id = ?", arrayOf(catalogoId.toString()))
+
+    val allProdsById = loadProductos(db).associateBy { it.id }
+    val posById = loadIsaacPosCache(db).associateBy { it.productoId }
+    val updatedCatalog = loadCatalogos(db).firstOrNull { it.id == catalogoId }?.copy(
+      moneda = moneda,
+      tasaFijaBs = cleanTasaFija,
+      modoIva = modoIva,
+      porcentajeIva = safeIva,
+    )
+
+    db.beginTransaction()
+    try {
+      db.update("catalogos", cv, "id = ?", arrayOf(catalogoId.toString()))
+
+      // Recalibrar historial_precios asociado a este catálogo para evitar falsas alertas de subida
+      if (updatedCatalog != null) {
+        val histRows = mutableListOf<Triple<Long, Long?, Double>>()
+        db.rawQuery(
+          "SELECT id, producto_id, precio_original FROM historial_precios WHERE catalogo_id = ?",
+          arrayOf(catalogoId.toString()),
+        ).use { c ->
+          while (c.moveToNext()) {
+            histRows.add(Triple(c.getLong(0), c.getLongOrNull(1), c.getDouble(2)))
+          }
+        }
+        for ((histId, prodId, rawPrice) in histRows) {
+          val prod = prodId?.let { allProdsById[it] } ?: continue
+          val pos = prod.isaacPosId?.let { posById[it] }
+          val (unitUsd, tasaUsada) = PricingIntelligenceEngine.computeEffectiveUnitCostUsd(
+            rawPrice = rawPrice,
+            producto = prod,
+            catalogo = updatedCatalog,
+            posProduct = pos,
+            settings = pricingSettings,
+          )
+          if (unitUsd != null && unitUsd > 0.0) {
+            val hcv = ContentValues().apply {
+              put("moneda", moneda.name)
+              if (tasaUsada != null && tasaUsada > 0.0) put("tasa_usada_bs", tasaUsada) else putNull("tasa_usada_bs")
+              put("costo_unitario_usd", unitUsd)
+            }
+            db.update("historial_precios", hcv, "id = ?", arrayOf(histId.toString()))
+          }
+        }
+      }
+
+      db.setTransactionSuccessful()
+    } finally {
+      db.endTransaction()
+    }
     reloadSync()
   }
 
@@ -536,6 +642,17 @@ class SqlitePedidosRepository(
       var ruta: String? = null
       db.rawQuery("SELECT ruta_local FROM catalogos WHERE id = ?", arrayOf(catalogoId.toString())).use { c ->
         if (c.moveToFirst()) ruta = c.getString(0)
+      }
+      val orphanImages = mutableListOf<String>()
+      if (eliminarProductosAsociados) {
+        db.rawQuery(
+          "SELECT imagen_ruta FROM productos WHERE catalogo_id = ? AND imagen_ruta IS NOT NULL",
+          arrayOf(catalogoId.toString()),
+        ).use { c ->
+          while (c.moveToNext()) {
+            c.getStringOrNull(0)?.takeIf { it.isNotBlank() }?.let { orphanImages.add(it) }
+          }
+        }
       }
       db.beginTransaction()
       try {
@@ -547,7 +664,28 @@ class SqlitePedidosRepository(
       } finally {
         db.endTransaction()
       }
-      ruta?.let { runCatching { File(it).delete() } }
+      ruta?.let { r ->
+        val f = File(r)
+        runCatching { f.delete() }
+        // Limpiar carpetas de miniaturas asociadas a PDF o lotes multi-imagen
+        val parent = f.parentFile
+        if (parent != null) {
+          runCatching { File(parent, "thumbs_${f.nameWithoutExtension}").deleteRecursively() }
+          if (parent.name.startsWith("imgs_")) {
+            val suffix = parent.name.removePrefix("imgs_")
+            runCatching { parent.deleteRecursively() }
+            parent.parentFile?.let { grand ->
+              runCatching { File(grand, "thumbs_$suffix").deleteRecursively() }
+            }
+          }
+        }
+      }
+      orphanImages.distinct().forEach { imgPath ->
+        val stillUsed = db.rawQuery("SELECT COUNT(*) FROM productos WHERE imagen_ruta = ?", arrayOf(imgPath)).use { c ->
+          if (c.moveToFirst()) c.getInt(0) > 0 else false
+        }
+        if (!stillUsed) runCatching { File(imgPath).delete() }
+      }
       reloadSync()
     }
 
@@ -909,9 +1047,9 @@ class SqlitePedidosRepository(
     val db = dbHelper.readableDatabase
     val loadedCatalogs = loadCatalogos(db)
     val loadedProducts = loadProductos(db)
-    val loadedProviders = loadProveedores(db, loadedProducts, loadedCatalogs)
-    val loadedOrders = loadPedidos(db)
     val loadedIsaacCache = loadIsaacPosCache(db)
+    val loadedProviders = loadProveedores(db, loadedProducts, loadedCatalogs, loadedIsaacCache)
+    val loadedOrders = loadPedidos(db)
     val loadedPriceHistory = loadHistorialPrecios(db)
 
     _catalogos.value = loadedCatalogs
@@ -977,9 +1115,12 @@ class SqlitePedidosRepository(
     db: android.database.sqlite.SQLiteDatabase,
     allProducts: List<Producto>,
     allCatalogs: List<CatalogoArchivo>,
+    allIsaacPos: List<IsaacPosProducto>,
   ): List<ProveedorResumen> {
     val productsByProv = allProducts.groupBy { it.proveedorId }
     val catalogsByProv = allCatalogs.groupBy { it.proveedorId }
+    val posById = allIsaacPos.associateBy { it.productoId }
+    val threshold = lowStockThreshold
     return loadProveedoresBasic(db).map { prov ->
       val provProducts = productsByProv[prov.id].orEmpty()
       val provCatalogs = catalogsByProv[prov.id].orEmpty()
@@ -988,7 +1129,11 @@ class SqlitePedidosRepository(
         cantidadProductos = provProducts.size,
         cantidadCatalogos = provCatalogs.size,
         ultimoCatalogoEn = provCatalogs.maxOfOrNull { it.importadoEn },
-        productosBajoStock = provProducts.count { it.stockPos != null && it.stockPos <= 5.0 },
+        productosBajoStock = provProducts.count { prod ->
+          val stock = prod.stockPos ?: return@count false
+          val minPos = prod.isaacPosId?.let { posById[it]?.stockMinimo } ?: threshold
+          stock <= maxOf(threshold, minPos)
+        },
       )
     }
   }

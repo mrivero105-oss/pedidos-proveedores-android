@@ -43,7 +43,12 @@ android {
 
   buildTypes {
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
+      ndk {
+        // Excluir ABIs de emulador (x86/x86_64) en APK release: reduce ~25 MB manteniendo 100% teléfonos ARM
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+      }
       if (hasReleaseSigning) {
         signingConfig = signingConfigs.getByName("release")
       }

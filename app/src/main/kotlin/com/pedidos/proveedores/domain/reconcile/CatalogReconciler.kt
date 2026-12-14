@@ -136,7 +136,8 @@ object CatalogReconciler {
       // 2. Buscar por similitud inteligente (nombre + tokens + gramaje/volumen)
       val localNorm = IsaacPosSyncMatcher.normalizeKey(local.nombre)
       val localTokens = extractSignificantTokens(local.nombre)
-      val localMeasure = extractMeasure("${local.nombre} ${local.unidad}")
+      // Priorizar medida del nombre unitario para evitar confundir peso total del bulto "(11kg)" con "1L"
+      val localMeasure = extractMeasure(local.nombre) ?: extractMeasureFromUnitFallback(local.unidad)
 
       val scored = ArrayList<ReconcileCandidate>()
       for (idxPos in indexedPos) {
@@ -353,6 +354,16 @@ object CatalogReconciler {
           !token.all { it.isDigit() }
       }
       .distinct()
+  }
+
+  private fun extractMeasureFromUnitFallback(rawUnit: String): Measure? {
+    if (rawUnit.isBlank()) return null
+    val lower = rawUnit.lowercase()
+    // Si la unidad describe un bulto/caja con su peso total (ej. "bulto x 12 u (11kg)"), ignorar ese peso como medida unitaria
+    if (lower.contains("bulto") || lower.contains("caja") || lower.contains("fardo") || lower.contains("pack")) {
+      return null
+    }
+    return extractMeasure(rawUnit)
   }
 
   internal fun extractMeasure(raw: String): Measure? {

@@ -24,26 +24,28 @@ object WhatsAppCatalogTextParser {
 
   // Líneas informativas típicas de mensajes de WhatsApp que NO son productos
   private val noiseLineRegex = Regex(
-    """(?i)^(buenos?\s+d[ií]as|buenas?\s+tardes|buenas?\s+noches|hola\b|saludos|lista\s+de\s+precios|cat[aá]logo\s+de|precios?\s+sujetos|precios?\s+(en|actualizados|vigentes)|tasa\s*(bcv|del\s+d[ií]a)?|pago\s*m[oó]vil|zelle|binance|banco\b|banesco|mercantil|provincial|venezuela\b|bdv\b|cuenta\b|rif\b|c\.?i\.?\b|tel[eé]fono|whatsapp|contacto|direcci[oó]n|horario|despacho|delivery|env[ií]os|pedido\s+m[ií]nimo|cr[eé]dito|nota\s*:|ojo\s*:|disponible|promoci[oó]n\s+v[aá]lida|gracias\b|atentamente)"""
+    """(?i)^(buenos?\s+d[ií]as|buenas?\s+tardes|buenas?\s+noches|hola\b|saludos|lista\s+de\s+precios|cat[aá]logo\s+de|precios?\s+sujetos|precios?\s+(en|actualizados|vigentes)|tasa\s*(bcv|del\s+d[ií]a)?|pago\s*m[oó]vil|zelle|binance|banco\b|banesco|mercantil|provincial|venezuela\b|bdv\b|cuenta\b|rif\b|c\.?i\.?\b|tel[eé]fono|whatsapp|contacto|direcci[oó]n|horario|despacho|delivery|env[ií]os|pedido\s+m[ií]nimo|cr[eé]dito|nota\s*:|ojo\s*:|promoci[oó]n\s+v[aá]lida|gracias\b|atentamente)"""
   )
+  private val availablePrefixRegex = Regex("""(?i)^disponibles?\s*:?\s+""")
   private val bankAccountDigitsRegex = Regex("""\b\d{4}[-\s]?\d{4}[-\s]?\d{2}[-\s]?\d{10}\b""")
   private val phoneOnlyRegex = Regex("""^(?:\+?\d[\d\s\-().]{7,})$""")
   private val dateOnlyRegex = Regex("""^\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}$""")
 
   // Precio al final de la línea o separado por ":", "-", "->", "=", "/", "a"
+  // Soporta miles enteros (ej. Bs. 1.250, Bs 18.500), decimales (18,50 / 18.50), Ref. y sufijo unitario c/u
   private val trailingPriceRegex = Regex(
-    """(?i)(?:^|[\s:;\-–—=>/·|])(?:(us\${'$'}|usd|\${'$'}|bs\.?s?|ves|€|eur)\s*)?(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})|\d+(?:[.,]\d{1,2})?)\s*(usd|us\${'$'}|\${'$'}|bs\.?s?|ves|€|eur)?(?:\s*(?:\+\s*iva|sin\s+iva|iva\s+inc\.?|c/u|cada\s+uno|x\s*u|neto))?\s*$"""
+    """(?i)(?:^|[\s:;\-–—=>/·|])(?:(us\${'$'}|usd|\${'$'}|ref\.?|bs\.?[sd]?|ves|€|eur)\s*)?(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(usd|us\${'$'}|\${'$'}|ref\.?|bs\.?[sd]?|ves|€|eur)?(?:\s*(?:\+\s*iva|sin\s+iva|iva\s+inc\.?|neto))?(?:\s*(c/u|cada\s+uno|x\s*u))?(?:\s*(?:\+\s*iva|sin\s+iva|iva\s+inc\.?|neto))?\s*$"""
   )
   private val leadingPriceRegex = Regex(
-    """(?i)^\s*(us\${'$'}|usd|\${'$'}|bs\.?s?|ves)\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*[-–—:·|]\s*(.+)$"""
+    """(?i)^\s*(us\${'$'}|usd|\${'$'}|ref\.?|bs\.?[sd]?|ves)\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*[-–—:·|]\s*(.+)$"""
   )
   private val leadingSkuRegex = Regex("""^(?:cod\.?\s*:?\s*)?(\d{6,14}|[A-Z]{2,5}[-_]?\d{3,8})\s*[-–—:|]?\s+(.+)$""", RegexOption.IGNORE_CASE)
   private val packUnitRegex = Regex(
-    """(?i)\b((?:bulto|bto|caja|cja|cj|pack|pk|display|ristra|fardo|paquete|paca|carton|bandeja|docena)\s*(?:de|x|×|\*)?\s*\d{1,4}|\b[x×*]\s*\d{1,4}\s*(?:u|und|unid|unidades)?)\b"""
+    """(?i)(?:\b((?:bulto|bto|caja|cja|cj|pack|pk|display|ristra|fardo|paquete|paca|carton|bandeja|docena)\s*(?:de|x|×|\*)?\s*\d{1,4})|(?:(?<=\s)|^)([x×*]\s*\d{1,4}\s*(?:u|und|unid|unidades)?)\b)"""
   )
 
-  private val vesIndicatorRegex = Regex("""(?i)\b(bs\.?s?|bol[ií]vares|ves)\b""")
-  private val usdIndicatorRegex = Regex("""(?i)(us\${'$'}|\busd\b|\${'$'}|\bd[oó]lares?\b)""")
+  private val vesIndicatorRegex = Regex("""(?i)\b(bs\.?[sd]?|bol[ií]vares|ves)\b""")
+  private val usdIndicatorRegex = Regex("""(?i)(us\${'$'}|\busd\b|\bref\.?\b|\${'$'}|\bd[oó]lares?\b)""")
   private val plusIvaIndicatorRegex = Regex("""(?i)(\+\s*iva|\bsin\s+iva\b|\bno\s+incluye\s+iva\b|\bm[aá]s\s+iva\b)""")
 
   fun parse(rawText: String, startTempId: Int = 1): WhatsAppTextParseResult {
@@ -141,32 +143,56 @@ object WhatsAppCatalogTextParser {
     }
 
     // 2. Formato más común en WhatsApp: "HARINA PAN 1KG BULTO X 20 ... $18.50" / "Refresco Pepsi 1L 5,00$" / "Azúcar 1kg: 1.25"
-    val match = trailingPriceRegex.find(line) ?: return null
+    val normalizedLine = availablePrefixRegex.replace(line, "").trim()
+    val match = trailingPriceRegex.find(normalizedLine) ?: return null
     val prefixCur = match.groupValues[1]
     val numRaw = match.groupValues[2]
     val suffixCur = match.groupValues[3]
+    val perUnitTag = match.groupValues[4]
     val hasExplicitCurrency = prefixCur.isNotBlank() || suffixCur.isNotBlank()
 
     // Evitar confundir medidas finales ("500g", "1kg", "200ml", "x 24") con un precio cuando no hay moneda
-    val beforeMatch = line.substring(0, match.range.first).trim()
+    val beforeMatch = normalizedLine.substring(0, match.range.first).trim()
     if (beforeMatch.length < 2 || !beforeMatch.any { it.isLetter() }) return null
     if (!hasExplicitCurrency) {
       // Si el número estaba justo después de "x" (ej. "Harina 1kg x 20"), NO es un precio
       if (Regex("""(?i)(?:^|\s)[x×*]\s*$""").containsMatchIn(beforeMatch)) return null
       // Si no tiene separador decimal ni separador claro (: - = > / ...), requerir moneda o decimal para no capturar años o tallas
-      val separatorSlice = line.substring(match.range.first, match.range.last + 1)
+      val separatorSlice = normalizedLine.substring(match.range.first, match.range.last + 1)
       val hasSeparator = separatorSlice.any { it in ":=>/-–—·|" } || numRaw.contains('.') || numRaw.contains(',')
       if (!hasSeparator) return null
+    }
+
+    // Si trae precio dual "$19.00 / $0.95 c/u", priorizar el precio del bulto ($19.00) y limpiar la cola
+    if (perUnitTag.isNotBlank()) {
+      val cleanBefore = beforeMatch
+        .trimEnd('.', ':', '-', '–', '—', '=', '>', '/', '|', '·', ',')
+        .trim()
+      val prevPriceMatch = trailingPriceRegex.find(cleanBefore)
+      if (prevPriceMatch != null && (prevPriceMatch.groupValues[1].isNotBlank() || prevPriceMatch.groupValues[3].isNotBlank())) {
+        val bulkDesc = cleanBefore.substring(0, prevPriceMatch.range.first).trim()
+        val bulkPrice = PriceParser.parse(prevPriceMatch.groupValues[2])
+        if (bulkDesc.length >= 2 && bulkDesc.any { it.isLetter() } && bulkPrice != null && bulkPrice > 0.0) {
+          val cur = detectCurrency(prevPriceMatch.groupValues[1].ifBlank { prevPriceMatch.groupValues[3] })
+            ?: detectCurrency(prefixCur.ifBlank { suffixCur })
+          return finalizeParsedLine(bulkDesc, bulkPrice, cur, forceSingleUnit = false)
+        }
+      }
     }
 
     val price = PriceParser.parse(numRaw) ?: return null
     if (price <= 0.0 || price > 100_000_000.0) return null
 
     val currency = detectCurrency(prefixCur.ifBlank { suffixCur })
-    return finalizeParsedLine(beforeMatch, price, currency)
+    return finalizeParsedLine(beforeMatch, price, currency, forceSingleUnit = perUnitTag.isNotBlank())
   }
 
-  private fun finalizeParsedLine(rawDesc: String, price: Double, currency: MonedaCatalogo?): ParsedLine? {
+  private fun finalizeParsedLine(
+    rawDesc: String,
+    price: Double,
+    currency: MonedaCatalogo?,
+    forceSingleUnit: Boolean = false,
+  ): ParsedLine? {
     var desc = rawDesc
       .trim()
       .trimEnd('.', ':', '-', '–', '—', '=', '>', '/', '|', '·', ',')
@@ -180,11 +206,15 @@ object WhatsAppCatalogTextParser {
 
     if (desc.length < 2 || !desc.any { it.isLetter() }) return null
 
-    // Extraer unidad/empaque si aparece en la línea (conservando el nombre limpio)
-    val unitMatch = packUnitRegex.find(desc)
-    val detectedUnit = unitMatch?.groupValues?.getOrNull(1)?.trim()
-      ?.replace(Regex("\\s+"), " ")
-      ?: "u"
+    // Si el precio ya está expresado "c/u", conservar unidad "u" para que el comparador no vuelva a dividir por el bulto
+    val detectedUnit = if (forceSingleUnit) {
+      "u"
+    } else {
+      val unitMatch = packUnitRegex.find(desc)
+      val rawUnit = unitMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+        ?: unitMatch?.groupValues?.getOrNull(2)?.takeIf { it.isNotBlank() }
+      rawUnit?.trim()?.replace(Regex("\\s+"), " ") ?: "u"
+    }
 
     return ParsedLine(
       codigo = sku,
@@ -200,7 +230,7 @@ object WhatsAppCatalogTextParser {
     return when {
       t.isEmpty() -> null
       t.startsWith("bs") || t == "ves" -> MonedaCatalogo.VES
-      t.contains("$") || t.contains("usd") -> MonedaCatalogo.USD
+      t.contains("$") || t.contains("usd") || t.startsWith("ref") -> MonedaCatalogo.USD
       else -> null
     }
   }

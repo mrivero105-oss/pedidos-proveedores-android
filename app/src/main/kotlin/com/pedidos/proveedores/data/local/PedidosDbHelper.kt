@@ -109,6 +109,7 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
 
     createIsaacPosCacheTable(db)
     createPriceHistoryTable(db)
+    createOrderDraftTable(db)
 
     db.execSQL("CREATE INDEX idx_catalogos_proveedor ON catalogos(proveedor_id)")
     db.execSQL("CREATE INDEX idx_productos_proveedor ON productos(proveedor_id)")
@@ -138,6 +139,21 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
       db.execSQL("ALTER TABLE productos ADD COLUMN es_gravado INTEGER")
       createPriceHistoryTable(db)
     }
+    if (oldVersion < 5) {
+      createOrderDraftTable(db)
+    }
+  }
+
+  private fun createOrderDraftTable(db: SQLiteDatabase) {
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS order_draft (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        draft_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+      """.trimIndent()
+    )
   }
 
   private fun createPriceHistoryTable(db: SQLiteDatabase) {
@@ -194,6 +210,6 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
 
   companion object {
     const val DATABASE_NAME = "pedidos_proveedores.db"
-    const val DATABASE_VERSION = 4
+    const val DATABASE_VERSION = 5
   }
 }

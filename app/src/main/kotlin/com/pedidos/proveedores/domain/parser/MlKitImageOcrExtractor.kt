@@ -3,6 +3,8 @@ package com.pedidos.proveedores.domain.parser
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
@@ -102,14 +104,14 @@ object MlKitImageOcrExtractor {
     thumbsDir.mkdirs()
 
     val tempRaw = File(targetDir, "${filePrefix}_raw.tmp")
-    context.contentResolver.openInputStream(uri)?.use { input ->
-      FileOutputStream(tempRaw).use { output -> input.copyTo(output) }
-    } ?: error("No se pudo abrir la imagen seleccionada.")
-
-    val fullBitmap = decodeScaledBitmap(tempRaw, maxDimension = 1600)
-    tempRaw.delete()
-    if (fullBitmap == null) {
-      error("El archivo seleccionado no es una imagen válida.")
+    val fullBitmap = try {
+      context.contentResolver.openInputStream(uri)?.use { input ->
+        FileOutputStream(tempRaw).use { output -> input.copyTo(output) }
+      } ?: error("No se pudo abrir la imagen seleccionada.")
+      decodeScaledBitmap(tempRaw, maxDimension = 1600)
+        ?: error("El archivo seleccionado no es una imagen válida.")
+    } finally {
+      runCatching { tempRaw.delete() }
     }
 
     val fullFile = File(targetDir, "$filePrefix.jpg")
@@ -155,7 +157,8 @@ object MlKitImageOcrExtractor {
     }
 
     val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-    val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+    val decodedRaw = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+    val decoded = applyExifOrientationIfNeeded(file, decodedRaw)
     val maxSide = maxOf(decoded.width, decoded.height)
     if (maxSide <= maxDimension) return decoded
 
@@ -165,6 +168,39 @@ object MlKitImageOcrExtractor {
     val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
     if (scaled !== decoded) decoded.recycle()
     return scaled
+  }
+
+  private fun applyExifOrientationIfNeeded(file: File, source: Bitmap): Bitmap {
+    val orientation = runCatching {
+      ExifInterface(file.absolutePath).getAttributeInt(
+        ExifInterface.TAG_ORIENTATION,
+        ExifInterface.ORIENTATION_NORMAL,
+      )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    val matrix = Matrix()
+    when (orientation) {
+      ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+      ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+      ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+      ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+      ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+      ExifInterface.ORIENTATION_TRANSPOSE -> {
+        matrix.postRotate(90f)
+        matrix.preScale(-1f, 1f)
+      }
+      ExifInterface.ORIENTATION_TRANSVERSE -> {
+        matrix.postRotate(270f)
+        matrix.preScale(-1f, 1f)
+      }
+      else -> return source
+    }
+
+    val rotated = runCatching {
+      Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    }.getOrNull() ?: return source
+    if (rotated !== source) source.recycle()
+    return rotated
   }
 
   private suspend fun runMlKitTextRecognition(image: InputImage): Text =

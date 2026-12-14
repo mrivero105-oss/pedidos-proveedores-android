@@ -46,11 +46,24 @@ class AiSettingsStore(context: Context) {
   private fun load(): AiSettings {
     val rawModel = prefs.getString(KEY_MODEL, AiSettings.DEFAULT_MODEL)
     val migratedModel = AiSettings.migrateLegacyModel(rawModel)
+    val rawStoredKey = prefs.getString(KEY_API_KEY, "").orEmpty()
+    val plainKey = SecureSecretBox.decrypt(rawStoredKey)
+
+    val editor = prefs.edit()
+    var dirty = false
     if (rawModel != null && migratedModel != rawModel) {
-      prefs.edit().putString(KEY_MODEL, migratedModel).apply()
+      editor.putString(KEY_MODEL, migratedModel)
+      dirty = true
     }
+    // Migración transparente: cifrar claves heredadas en texto plano con Android Keystore
+    if (plainKey.isNotBlank() && !SecureSecretBox.isEncrypted(rawStoredKey)) {
+      editor.putString(KEY_API_KEY, SecureSecretBox.encrypt(plainKey))
+      dirty = true
+    }
+    if (dirty) editor.apply()
+
     return AiSettings(
-      geminiApiKey = prefs.getString(KEY_API_KEY, "").orEmpty(),
+      geminiApiKey = plainKey,
       geminiModel = migratedModel,
     )
   }
@@ -58,8 +71,9 @@ class AiSettingsStore(context: Context) {
   fun save(apiKey: String, model: String) {
     val cleanKey = apiKey.trim()
     val cleanModel = AiSettings.migrateLegacyModel(model)
+    val storedKey = if (cleanKey.isNotBlank()) SecureSecretBox.encrypt(cleanKey) else ""
     prefs.edit()
-      .putString(KEY_API_KEY, cleanKey)
+      .putString(KEY_API_KEY, storedKey)
       .putString(KEY_MODEL, cleanModel)
       .apply()
     _settings.value = AiSettings(geminiApiKey = cleanKey, geminiModel = cleanModel)
