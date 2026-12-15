@@ -36,12 +36,28 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private object ProviderLogoBitmapCache {
-  private val cache = LruCache<String, Bitmap>(36)
+  // Caché acotado por memoria real (máx. 6 MB en KB) con subsampling inSampleSize
+  private const val MAX_CACHE_KB = 6 * 1024
+  private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_KB) {
+    override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+  }
 
   fun get(path: String): Bitmap? = cache.get(path)?.takeIf { !it.isRecycled }
 
   fun put(path: String, bitmap: Bitmap) {
     cache.put(path, bitmap)
+  }
+
+  fun decodeLogo(path: String, maxDimPx: Int = 256): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while ((bounds.outWidth / sample) > maxDimPx * 2 || (bounds.outHeight / sample) > maxDimPx * 2) {
+      sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeFile(path, opts)
   }
 }
 
@@ -71,7 +87,7 @@ fun ProveedorLogoAvatar(
     val decoded = withContext(Dispatchers.IO) {
       val f = File(cleanPath)
       if (!f.exists() || f.length() <= 0L) return@withContext null
-      runCatching { BitmapFactory.decodeFile(cleanPath) }.getOrNull()
+      runCatching { ProviderLogoBitmapCache.decodeLogo(cleanPath) }.getOrNull()
     }
     if (decoded != null) {
       ProviderLogoBitmapCache.put(cleanPath, decoded)

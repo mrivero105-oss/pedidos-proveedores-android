@@ -3,7 +3,6 @@ package com.pedidos.proveedores.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -177,7 +177,7 @@ fun PreciosInteligenciaScreen(
   }
 
   val totalSubidas = summary.priceIncreaseCount
-  val isDark = isSystemInDarkTheme()
+  val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
   val heroBrush = remember(isDark) {
     Brush.linearGradient(
       colors = if (isDark) listOf(HeroGradientStartDark, HeroGradientEndDark)

@@ -656,6 +656,7 @@ object PricingIntelligenceEngine {
         notas = "Generado desde Pedido Óptimo (${items.size} productos)",
         incluirPrecios = false,
         creadoEn = nowMillis,
+        moneda = MonedaCatalogo.USD,
         items = items,
       )
     }

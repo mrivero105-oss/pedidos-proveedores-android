@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
@@ -23,7 +24,7 @@ object SpatialPdfBoxExtractor {
   )
 
   fun extractSpatialAndText(file: File): PdfExtractionBundle {
-    PDDocument.load(file).use { document ->
+    PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { document ->
       val totalPages = document.numberOfPages
       val pageLayouts = ArrayList<PdfPageLayout>(totalPages)
       val plainTextBuilder = StringBuilder()
@@ -156,18 +157,23 @@ object SpatialPdfBoxExtractor {
             val idx = pageNum - 1
             if (idx !in 0 until total) continue
             renderer.openPage(idx).use { page ->
+              val safeW = page.width.coerceAtLeast(1)
+              val safeH = page.height.coerceAtLeast(1)
               val targetW = 360
-              val targetH = (page.height * (targetW.toFloat() / page.width)).toInt().coerceAtLeast(1)
+              val targetH = (safeH * (targetW.toFloat() / safeW)).toInt().coerceIn(1, 900)
               val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-              bmp.eraseColor(Color.WHITE)
-              page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+              try {
+                bmp.eraseColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
-              val outFile = File(thumbsDir, "page_${pageNum}.jpg")
-              FileOutputStream(outFile).use { fos ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                val outFile = File(thumbsDir, "page_${pageNum}.jpg")
+                FileOutputStream(outFile).use { fos ->
+                  bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                }
+                result[pageNum] = outFile.absolutePath
+              } finally {
+                bmp.recycle()
               }
-              bmp.recycle()
-              result[pageNum] = outFile.absolutePath
             }
           }
         }

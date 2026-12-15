@@ -98,14 +98,16 @@ object PurchaseOrderPdfGenerator {
       val shortDateFmt = SimpleDateFormat("dd/MM/yyyy", Locale.forLanguageTag("es-ES"))
       val contentW = PAGE_WIDTH - MARGIN * 2
 
-      // Columnas de la tabla
+      // Columnas de la tabla (con espacio amplio para montos en Bs. como "Bs. 12.500,00" sin solapamiento)
       val colNumX = MARGIN + 6f
-      val colCodeX = MARGIN + 26f
-      val colNameX = MARGIN + 102f
-      val colUnitX = MARGIN + 305f
-      val colQtyX = MARGIN + 382f
-      val colPriceX = MARGIN + 432f
+      val colCodeX = MARGIN + 24f
+      val colNameX = MARGIN + 90f
+      val colUnitX = if (pedido.incluirPrecios) MARGIN + 266f else MARGIN + 356f
+      val colQtyX = if (pedido.incluirPrecios) MARGIN + 334f else MARGIN + 450f
+      val colPriceRightX = MARGIN + 448f
       val colSubX = MARGIN + contentW - 6f
+      val nameMaxWidth = if (pedido.incluirPrecios) 170f else 258f
+      val unitMaxWidth = if (pedido.incluirPrecios) 64f else 88f
 
       val rightAlignText = Paint(textPaint).apply { textAlign = Paint.Align.RIGHT }
       val rightAlignBold = Paint(textBoldPaint).apply { textAlign = Paint.Align.RIGHT }
@@ -125,7 +127,7 @@ object PurchaseOrderPdfGenerator {
         canvas.drawText("EMPAQUE", colUnitX, ty, tableHeaderPaint)
         canvas.drawText("CANT.", colQtyX, ty, tableHeaderPaint)
         if (pedido.incluirPrecios) {
-          canvas.drawText("COSTO", colPriceX + 40f, ty, rightAlignHeader)
+          canvas.drawText("COSTO", colPriceRightX, ty, rightAlignHeader)
           canvas.drawText("SUBTOTAL", colSubX, ty, rightAlignHeader)
         }
         y += 26f
@@ -216,13 +218,23 @@ object PurchaseOrderPdfGenerator {
         }
         val ty = y + 11f
         canvas.drawText("${idx + 1}", colNumX, ty, mutedPaint)
-        canvas.drawText(truncateText(item.codigo.ifBlank { "—" }, mutedPaint, 72f), colCodeX, ty, mutedPaint)
-        canvas.drawText(truncateText(item.nombre, textPaint, 196f), colNameX, ty, textPaint)
-        canvas.drawText(truncateText(item.unidad.ifBlank { "u" }, mutedPaint, 72f), colUnitX, ty, mutedPaint)
+        canvas.drawText(truncateText(item.codigo.ifBlank { "—" }, mutedPaint, 62f), colCodeX, ty, mutedPaint)
+        canvas.drawText(truncateText(item.nombre, textPaint, nameMaxWidth), colNameX, ty, textPaint)
+        canvas.drawText(truncateText(item.unidad.ifBlank { "u" }, mutedPaint, unitMaxWidth), colUnitX, ty, mutedPaint)
         canvas.drawText(PriceParser.formatQuantity(item.cantidad), colQtyX, ty, textBoldPaint)
         if (pedido.incluirPrecios && item.precioUnitario != null) {
-          canvas.drawText(PriceParser.formatCurrency(item.precioUnitario, currencySymbol), colPriceX + 40f, ty, rightAlignText)
-          canvas.drawText(PriceParser.formatCurrency(item.precioUnitario * item.cantidad, currencySymbol), colSubX, ty, rightAlignBold)
+          canvas.drawText(
+            truncateText(PriceParser.formatCurrency(item.precioUnitario, currencySymbol), rightAlignText, 76f),
+            colPriceRightX,
+            ty,
+            rightAlignText,
+          )
+          canvas.drawText(
+            truncateText(PriceParser.formatCurrency(item.precioUnitario * item.cantidad, currencySymbol), rightAlignBold, 80f),
+            colSubX,
+            ty,
+            rightAlignBold,
+          )
         }
         y += rowH
       }
@@ -252,7 +264,7 @@ object PurchaseOrderPdfGenerator {
           val eqBs = total * bcvRateBs
           val rightMuted = Paint(mutedPaint).apply { textAlign = Paint.Align.RIGHT }
           canvas.drawText(
-            "Ref. BCV (${PriceParser.formatQuantity(bcvRateBs)}): ${PriceParser.formatCurrency(eqBs, "Bs. ")}",
+            "Ref. BCV (${PriceParser.formatRate(bcvRateBs)}): ${PriceParser.formatCurrency(eqBs, "Bs. ")}",
             MARGIN + contentW - 12f,
             y + 44f,
             rightMuted,
@@ -262,10 +274,17 @@ object PurchaseOrderPdfGenerator {
       y += summaryH + 12f
 
       if (pedido.notas.isNotBlank()) {
+        val noteLines = wrapText(pedido.notas.trim(), textPaint, contentW)
+        val neededNotesH = 26f + noteLines.size * 13f
+        if (y + minOf(neededNotesH, 60f) > PAGE_HEIGHT - 36f) {
+          startNextPage()
+        }
         canvas.drawText("Notas de pedido / despacho:", MARGIN, y + 10f, sectionPaint)
         y += 22f
-        val noteLines = wrapText(pedido.notas.trim(), textPaint, contentW)
-        for (line in noteLines.take(5)) {
+        for (line in noteLines) {
+          if (y + 16f > PAGE_HEIGHT - 32f) {
+            startNextPage()
+          }
           canvas.drawText(line, MARGIN, y, textPaint)
           y += 13f
         }

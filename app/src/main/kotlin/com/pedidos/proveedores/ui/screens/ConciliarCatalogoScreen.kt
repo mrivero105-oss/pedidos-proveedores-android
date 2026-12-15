@@ -54,8 +54,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -118,19 +121,29 @@ fun ConciliarCatalogoScreen(
     else providerProducts.filter { it.catalogoId == selectedCatalogId }
   }
 
-  val report = remember(proveedor.nombre, targetCatalogProducts, allPosProducts, providerProducts) {
-    CatalogReconciler.reconcile(
-      providerName = proveedor.nombre,
-      catalogProducts = targetCatalogProducts,
-      allPosProducts = allPosProducts,
-      allProviderProducts = providerProducts,
-    )
+  val report by produceState(
+    initialValue = remember { CatalogReconciler.reconcile(proveedor.nombre, emptyList(), emptyList(), emptyList()) },
+    proveedor.nombre,
+    targetCatalogProducts,
+    allPosProducts,
+    providerProducts,
+  ) {
+    value = withContext(Dispatchers.Default) {
+      CatalogReconciler.reconcile(
+        providerName = proveedor.nombre,
+        catalogProducts = targetCatalogProducts,
+        allPosProducts = allPosProducts,
+        allProviderProducts = providerProducts,
+      )
+    }
   }
 
   var activeTab by remember { mutableStateOf(ReconcileTab.SUGERIDOS) }
   var initializedTab by remember(selectedCatalogId) { mutableStateOf(false) }
   LaunchedEffect(report, initializedTab) {
-    if (!initializedTab) {
+    val hasData = report.sugeridos.isNotEmpty() || report.soloEnCatalogo.isNotEmpty() ||
+      report.vinculados.isNotEmpty() || report.soloEnPos.isNotEmpty()
+    if (!initializedTab && hasData) {
       activeTab = when {
         report.sugeridos.isNotEmpty() -> ReconcileTab.SUGERIDOS
         report.soloEnCatalogo.isNotEmpty() -> ReconcileTab.SOLO_CATALOGO
@@ -951,15 +964,23 @@ private fun PosProductPickerDialog(
 ) {
   var query by remember { mutableStateOf("") }
 
-  val results = remember(query, allPosProducts, suggestedCandidates, providerName) {
-    if (query.isBlank()) {
-      val topPos = suggestedCandidates.map { it.posProduct }
-      val topIds = topPos.map { it.productoId }.toSet()
-      val extra = CatalogReconciler.searchPosProducts("", allPosProducts, providerName, limit = 30)
-        .filter { it.productoId !in topIds }
-      topPos + extra
-    } else {
-      CatalogReconciler.searchPosProducts(query, allPosProducts, providerName, limit = 40)
+  val results by produceState(
+    initialValue = suggestedCandidates.map { it.posProduct },
+    query,
+    allPosProducts,
+    suggestedCandidates,
+    providerName,
+  ) {
+    value = withContext(Dispatchers.Default) {
+      if (query.isBlank()) {
+        val topPos = suggestedCandidates.map { it.posProduct }
+        val topIds = topPos.map { it.productoId }.toSet()
+        val extra = CatalogReconciler.searchPosProducts("", allPosProducts, providerName, limit = 30)
+          .filter { it.productoId !in topIds }
+        topPos + extra
+      } else {
+        CatalogReconciler.searchPosProducts(query, allPosProducts, providerName, limit = 40)
+      }
     }
   }
 

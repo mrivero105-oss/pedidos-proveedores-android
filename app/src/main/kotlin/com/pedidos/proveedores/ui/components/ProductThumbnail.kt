@@ -31,10 +31,29 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private object ThumbBitmapCache {
-  private val cache = object : LruCache<String, Bitmap>(48) {}
-  fun get(path: String): Bitmap? = cache.get(path)
+  // Caché acotado por memoria real (máx. 12 MB en KB) en lugar de cantidad fija de bitmaps
+  private const val MAX_CACHE_KB = 12 * 1024
+  private val cache = object : LruCache<String, Bitmap>(MAX_CACHE_KB) {
+    override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+  }
+  fun get(path: String): Bitmap? = cache.get(path)?.takeIf { !it.isRecycled }
   fun put(path: String, bmp: Bitmap) {
     cache.put(path, bmp)
+  }
+
+  fun decodeThumb(file: File, maxDimPx: Int = 256): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while ((bounds.outWidth / sample) > maxDimPx * 2 || (bounds.outHeight / sample) > maxDimPx * 2) {
+      sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply {
+      inSampleSize = sample
+      inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    return BitmapFactory.decodeFile(file.absolutePath, opts)
   }
 }
 
@@ -63,7 +82,7 @@ fun ProductThumbnail(
       runCatching {
         val file = File(imagePath)
         if (!file.exists()) return@runCatching null
-        BitmapFactory.decodeFile(file.absolutePath)
+        ThumbBitmapCache.decodeThumb(file)
       }.getOrNull()
     }
     if (loaded != null) {

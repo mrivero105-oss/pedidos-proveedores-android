@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -109,6 +110,7 @@ class OtaUpdater(private val context: Context) {
           FileOutputStream(targetFile).use { output ->
             val buffer = ByteArray(16 * 1024)
             while (true) {
+              kotlinx.coroutines.currentCoroutineContext().ensureActive()
               val read = input.read(buffer)
               if (read == -1) break
               output.write(buffer, 0, read)
@@ -134,6 +136,9 @@ class OtaUpdater(private val context: Context) {
         }
 
         targetFile
+      } catch (t: Throwable) {
+        runCatching { targetFile.delete() }
+        throw t
       } finally {
         conn.disconnect()
       }
@@ -174,11 +179,24 @@ class OtaUpdater(private val context: Context) {
 
   private fun openFollowingRedirects(startUrl: String): HttpURLConnection {
     var currentUrl = startUrl
+    val allowedHosts = setOf(
+      "github.com",
+      "api.github.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
+      "github-releases.githubusercontent.com",
+    )
     repeat(5) {
-      require(currentUrl.startsWith("https://", ignoreCase = true)) {
+      val parsed = URL(currentUrl)
+      require(parsed.protocol.equals("https", ignoreCase = true)) {
         "Por seguridad, la descarga OTA solo permite conexiones HTTPS."
       }
-      val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+      val host = parsed.host.lowercase()
+      val isAllowedHost = allowedHosts.any { host == it || host.endsWith(".$it") }
+      require(isAllowedHost) {
+        "Host no autorizado para descarga OTA: $host"
+      }
+      val conn = (parsed.openConnection() as HttpURLConnection).apply {
         instanceFollowRedirects = false
         connectTimeout = 20_000
         readTimeout = 60_000
@@ -189,7 +207,7 @@ class OtaUpdater(private val context: Context) {
         val next = conn.getHeaderField("Location")
         conn.disconnect()
         if (next.isNullOrBlank()) error("Redirección sin destino al descargar el APK.")
-        currentUrl = next
+        currentUrl = URL(parsed, next).toString()
       } else {
         return conn
       }

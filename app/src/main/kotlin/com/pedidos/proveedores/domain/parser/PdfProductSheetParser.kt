@@ -493,6 +493,7 @@ object PdfProductSheetParser {
     return cleaned to null
   }
 
+  // Nota: catálogos PDF reales (ej. Amanecer 50 x 100g) traen erratas tipográficas como ".5kg" para 5kg.
   private fun normalizeBulkWeightNumber(rawNum: String): String {
     val trimmed = rawNum.replace(',', '.').trim()
     return if (trimmed.startsWith(".")) {

@@ -33,6 +33,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
@@ -58,6 +60,7 @@ interface PedidosRepository {
     productoId: Long,
     unidadesPorEmpaque: Double?,
     esGravado: Boolean?,
+    pricingSettings: PricingSettings = PricingSettings(),
   )
   suspend fun deleteProducto(productoId: Long)
 
@@ -146,6 +149,7 @@ interface PedidosRepository {
 class SqlitePedidosRepository(
   private val dbHelper: PedidosDbHelper,
   private val appFilesDir: File? = null,
+  private val dbMutex: Mutex = Mutex(),
 ) : PedidosRepository {
 
   @Volatile
@@ -163,21 +167,23 @@ class SqlitePedidosRepository(
   }
 
   override suspend fun saveOrderDraftJson(draftJson: String?): Unit = withContext(Dispatchers.IO) {
-    val db = dbHelper.writableDatabase
-    if (draftJson.isNullOrBlank()) {
-      db.delete("order_draft", "id = 1", null)
-    } else {
-      val cv = ContentValues().apply {
-        put("id", 1)
-        put("draft_json", draftJson)
-        put("updated_at", System.currentTimeMillis())
+    dbMutex.withLock {
+      val db = dbHelper.writableDatabase
+      if (draftJson.isNullOrBlank()) {
+        db.delete("order_draft", "id = 1", null)
+      } else {
+        val cv = ContentValues().apply {
+          put("id", 1)
+          put("draft_json", draftJson)
+          put("updated_at", System.currentTimeMillis())
+        }
+        db.insertWithOnConflict(
+          "order_draft",
+          null,
+          cv,
+          android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE,
+        )
       }
-      db.insertWithOnConflict(
-        "order_draft",
-        null,
-        cv,
-        android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE,
-      )
     }
     Unit
   }
@@ -201,55 +207,66 @@ class SqlitePedidosRepository(
   override val historialPrecios: StateFlow<List<HistorialPrecio>> = _historialPrecios.asStateFlow()
 
   override suspend fun refreshAll() = withContext(Dispatchers.IO) {
-    reloadSync()
+    dbMutex.withLock {
+      reloadSync()
+    }
   }
 
   override suspend fun saveProveedor(proveedor: Proveedor): Long = withContext(Dispatchers.IO) {
-    val db = dbHelper.writableDatabase
-    val values = ContentValues().apply {
-      put("nombre", proveedor.nombre.trim())
-      put("telefono_whatsapp", proveedor.telefonoWhatsApp.trim())
-      put("notas", proveedor.notas.trim())
-      if (proveedor.pedidoMinimoUsd != null && proveedor.pedidoMinimoUsd > 0.0) {
-        put("pedido_minimo_usd", proveedor.pedidoMinimoUsd)
-      } else {
-        putNull("pedido_minimo_usd")
+    dbMutex.withLock {
+      val db = dbHelper.writableDatabase
+      val values = ContentValues().apply {
+        put("nombre", proveedor.nombre.trim())
+        put("telefono_whatsapp", proveedor.telefonoWhatsApp.trim())
+        put("notas", proveedor.notas.trim())
+        if (proveedor.pedidoMinimoUsd != null && proveedor.pedidoMinimoUsd > 0.0) {
+          put("pedido_minimo_usd", proveedor.pedidoMinimoUsd)
+        } else {
+          putNull("pedido_minimo_usd")
+        }
+        if (proveedor.pedidoMinimoBultos != null && proveedor.pedidoMinimoBultos > 0) {
+          put("pedido_minimo_bultos", proveedor.pedidoMinimoBultos)
+        } else {
+          putNull("pedido_minimo_bultos")
+        }
+        put("dias_pedido", proveedor.diasPedido.trim())
+        put("dias_despacho", proveedor.diasDespacho.trim())
+        put("dias_credito", proveedor.diasCredito.coerceIn(0, 365))
+        if (!proveedor.logoRuta.isNullOrBlank()) {
+          put("logo_ruta", proveedor.logoRuta.trim())
+        } else {
+          putNull("logo_ruta")
+        }
+        if (proveedor.id == 0L) {
+          put("creado_en", proveedor.creadoEn)
+        }
       }
-      if (proveedor.pedidoMinimoBultos != null && proveedor.pedidoMinimoBultos > 0) {
-        put("pedido_minimo_bultos", proveedor.pedidoMinimoBultos)
-      } else {
-        putNull("pedido_minimo_bultos")
+      var id = proveedor.id
+      db.beginTransaction()
+      try {
+        id = if (proveedor.id == 0L) {
+          db.insertOrThrow("proveedores", null, values)
+        } else {
+          db.update("proveedores", values, "id = ?", arrayOf(proveedor.id.toString()))
+          val orderValues = ContentValues().apply {
+            put("proveedor_nombre", proveedor.nombre.trim())
+            put("proveedor_telefono", proveedor.telefonoWhatsApp.trim())
+          }
+          db.update(
+            "pedidos",
+            orderValues,
+            "proveedor_id = ? AND estado = ?",
+            arrayOf(proveedor.id.toString(), PedidoEstado.BORRADOR.name),
+          )
+          proveedor.id
+        }
+        db.setTransactionSuccessful()
+      } finally {
+        db.endTransaction()
       }
-      put("dias_pedido", proveedor.diasPedido.trim())
-      put("dias_despacho", proveedor.diasDespacho.trim())
-      put("dias_credito", proveedor.diasCredito.coerceIn(0, 365))
-      if (!proveedor.logoRuta.isNullOrBlank()) {
-        put("logo_ruta", proveedor.logoRuta.trim())
-      } else {
-        putNull("logo_ruta")
-      }
-      if (proveedor.id == 0L) {
-        put("creado_en", proveedor.creadoEn)
-      }
+      reloadTables(proveedores = true, pedidos = proveedor.id != 0L)
+      id
     }
-    val id = if (proveedor.id == 0L) {
-      db.insertOrThrow("proveedores", null, values)
-    } else {
-      db.update("proveedores", values, "id = ?", arrayOf(proveedor.id.toString()))
-      val orderValues = ContentValues().apply {
-        put("proveedor_nombre", proveedor.nombre.trim())
-        put("proveedor_telefono", proveedor.telefonoWhatsApp.trim())
-      }
-      db.update(
-        "pedidos",
-        orderValues,
-        "proveedor_id = ? AND estado = ?",
-        arrayOf(proveedor.id.toString(), PedidoEstado.BORRADOR.name),
-      )
-      proveedor.id
-    }
-    reloadTables(proveedores = true, pedidos = proveedor.id != 0L)
-    id
   }
 
   override suspend fun updateProveedorLogo(proveedorId: Long, logoRuta: String?) = withContext(Dispatchers.IO) {
@@ -295,100 +312,162 @@ class SqlitePedidosRepository(
     producto: Producto,
     pricingSettings: PricingSettings,
   ): Long = withContext(Dispatchers.IO) {
-    val db = dbHelper.writableDatabase
-    val previousPrice = if (producto.id != 0L) {
-      db.rawQuery("SELECT precio FROM productos WHERE id = ?", arrayOf(producto.id.toString())).use { c ->
-        if (c.moveToFirst()) c.getDoubleOrNull(0) else null
-      }
-    } else null
+    dbMutex.withLock {
+      val db = dbHelper.writableDatabase
+      var id = producto.id
+      var insertedHistory = false
 
-    val values = ContentValues().apply {
-      put("proveedor_id", producto.proveedorId)
-      if (producto.catalogoId != null) put("catalogo_id", producto.catalogoId) else putNull("catalogo_id")
-      put("codigo", producto.codigo.trim())
-      put("nombre", producto.nombre.trim())
-      put("unidad", producto.unidad.trim().ifBlank { "u" })
-      if (producto.precio != null) put("precio", producto.precio) else putNull("precio")
-      put("categoria", producto.categoria.trim())
-      if (producto.imagenRuta != null) put("imagen_ruta", producto.imagenRuta) else putNull("imagen_ruta")
-      if (producto.paginaPdf != null) put("pagina_pdf", producto.paginaPdf) else putNull("pagina_pdf")
-      if (producto.stockPos != null) put("stock_pos", producto.stockPos) else putNull("stock_pos")
-      if (producto.precioVentaPos != null) put("precio_venta_pos", producto.precioVentaPos) else putNull("precio_venta_pos")
-      if (producto.isaacPosId != null) put("isaac_pos_id", producto.isaacPosId) else putNull("isaac_pos_id")
-      if (producto.unidadesPorEmpaque != null && producto.unidadesPorEmpaque > 0.0) {
-        put("unidades_por_empaque", producto.unidadesPorEmpaque)
-      } else {
-        putNull("unidades_por_empaque")
-      }
-      when (producto.esGravado) {
-        true -> put("es_gravado", 1)
-        false -> put("es_gravado", 0)
-        null -> putNull("es_gravado")
-      }
-    }
-    val id = if (producto.id == 0L) {
-      db.insertOrThrow("productos", null, values)
-    } else {
-      db.update("productos", values, "id = ?", arrayOf(producto.id.toString()))
-      producto.id
-    }
+      db.beginTransaction()
+      try {
+        val previousPrice = if (producto.id != 0L) {
+          db.rawQuery("SELECT precio FROM productos WHERE id = ?", arrayOf(producto.id.toString())).use { c ->
+            if (c.moveToFirst()) c.getDoubleOrNull(0) else null
+          }
+        } else null
 
-    val newPrice = producto.precio
-    var insertedHistory = false
-    if (newPrice != null && newPrice > 0.0 && (previousPrice == null || abs(newPrice - previousPrice) >= 0.005)) {
-      val savedProd = producto.copy(id = id)
-      val cat = savedProd.catalogoId?.let { catId -> loadCatalogoById(db, catId) }
-      val pos = savedProd.isaacPosId?.let { posId -> loadIsaacPosById(db, posId) }
-      val (unitUsd, tasaUsada) = PricingIntelligenceEngine.computeEffectiveUnitCostUsd(
-        rawPrice = newPrice,
-        producto = savedProd,
-        catalogo = cat,
-        posProduct = pos,
-        settings = pricingSettings,
-      )
-      if (unitUsd != null && unitUsd > 0.0) {
-        insertPriceHistoryRow(
-          db = db,
-          proveedorId = savedProd.proveedorId,
-          productoId = id,
-          isaacPosId = savedProd.isaacPosId,
-          catalogoId = savedProd.catalogoId,
-          nombreProducto = savedProd.nombre.trim(),
-          unidad = savedProd.unidad.trim().ifBlank { "u" },
-          precioOriginal = newPrice,
-          moneda = cat?.moneda ?: MonedaCatalogo.USD,
-          tasaUsadaBs = tasaUsada,
-          costoUnitarioUsd = unitUsd,
-          registradoEn = System.currentTimeMillis(),
-        )
-        insertedHistory = true
-      }
-    }
+        val values = ContentValues().apply {
+          put("proveedor_id", producto.proveedorId)
+          if (producto.catalogoId != null) put("catalogo_id", producto.catalogoId) else putNull("catalogo_id")
+          put("codigo", producto.codigo.trim())
+          put("nombre", producto.nombre.trim())
+          put("unidad", producto.unidad.trim().ifBlank { "u" })
+          if (producto.precio != null) put("precio", producto.precio) else putNull("precio")
+          put("categoria", producto.categoria.trim())
+          if (producto.imagenRuta != null) put("imagen_ruta", producto.imagenRuta) else putNull("imagen_ruta")
+          if (producto.paginaPdf != null) put("pagina_pdf", producto.paginaPdf) else putNull("pagina_pdf")
+          if (producto.stockPos != null) put("stock_pos", producto.stockPos) else putNull("stock_pos")
+          if (producto.precioVentaPos != null) put("precio_venta_pos", producto.precioVentaPos) else putNull("precio_venta_pos")
+          if (producto.isaacPosId != null) put("isaac_pos_id", producto.isaacPosId) else putNull("isaac_pos_id")
+          if (producto.unidadesPorEmpaque != null && producto.unidadesPorEmpaque > 0.0) {
+            put("unidades_por_empaque", producto.unidadesPorEmpaque)
+          } else {
+            putNull("unidades_por_empaque")
+          }
+          when (producto.esGravado) {
+            true -> put("es_gravado", 1)
+            false -> put("es_gravado", 0)
+            null -> putNull("es_gravado")
+          }
+        }
+        id = if (producto.id == 0L) {
+          db.insertOrThrow("productos", null, values)
+        } else {
+          db.update("productos", values, "id = ?", arrayOf(producto.id.toString()))
+          producto.id
+        }
 
-    reloadTables(productos = true, proveedores = true, historial = insertedHistory)
-    id
+        val newPrice = producto.precio
+        if (newPrice != null && newPrice > 0.0 && (previousPrice == null || abs(newPrice - previousPrice) >= 0.005)) {
+          val savedProd = producto.copy(id = id)
+          val cat = savedProd.catalogoId?.let { catId -> loadCatalogoById(db, catId) }
+          val pos = savedProd.isaacPosId?.let { posId -> loadIsaacPosById(db, posId) }
+          val (unitUsd, tasaUsada) = PricingIntelligenceEngine.computeEffectiveUnitCostUsd(
+            rawPrice = newPrice,
+            producto = savedProd,
+            catalogo = cat,
+            posProduct = pos,
+            settings = pricingSettings,
+          )
+          if (unitUsd != null && unitUsd > 0.0) {
+            insertPriceHistoryRow(
+              db = db,
+              proveedorId = savedProd.proveedorId,
+              productoId = id,
+              isaacPosId = savedProd.isaacPosId,
+              catalogoId = savedProd.catalogoId,
+              nombreProducto = savedProd.nombre.trim(),
+              unidad = savedProd.unidad.trim().ifBlank { "u" },
+              precioOriginal = newPrice,
+              moneda = cat?.moneda ?: MonedaCatalogo.USD,
+              tasaUsadaBs = tasaUsada,
+              costoUnitarioUsd = unitUsd,
+              registradoEn = System.currentTimeMillis(),
+            )
+            insertedHistory = true
+          }
+        }
+        db.setTransactionSuccessful()
+      } finally {
+        db.endTransaction()
+      }
+
+      reloadTables(productos = true, proveedores = true, historial = insertedHistory)
+      id
+    }
   }
 
   override suspend fun updateProductoPricingOverrides(
     productoId: Long,
     unidadesPorEmpaque: Double?,
     esGravado: Boolean?,
+    pricingSettings: PricingSettings,
   ) = withContext(Dispatchers.IO) {
-    val db = dbHelper.writableDatabase
-    val cv = ContentValues().apply {
-      if (unidadesPorEmpaque != null && unidadesPorEmpaque > 0.0 && unidadesPorEmpaque.isFinite()) {
-        put("unidades_por_empaque", unidadesPorEmpaque)
-      } else {
-        putNull("unidades_por_empaque")
+    dbMutex.withLock {
+      val db = dbHelper.writableDatabase
+      var recalculatedHistory = false
+      db.beginTransaction()
+      try {
+        val cv = ContentValues().apply {
+          if (unidadesPorEmpaque != null && unidadesPorEmpaque > 0.0 && unidadesPorEmpaque.isFinite()) {
+            put("unidades_por_empaque", unidadesPorEmpaque)
+          } else {
+            putNull("unidades_por_empaque")
+          }
+          when (esGravado) {
+            true -> put("es_gravado", 1)
+            false -> put("es_gravado", 0)
+            null -> putNull("es_gravado")
+          }
+        }
+        db.update("productos", cv, "id = ?", arrayOf(productoId.toString()))
+
+        // Recalibrar historial_precios del producto para no disparar falsas variaciones de costo
+        val updatedProd = db.rawQuery(
+          """
+          SELECT id, proveedor_id, catalogo_id, codigo, nombre, unidad, precio, categoria,
+                 imagen_ruta, pagina_pdf, stock_pos, precio_venta_pos, isaac_pos_id,
+                 unidades_por_empaque, es_gravado
+          FROM productos WHERE id = ?
+          """.trimIndent(),
+          arrayOf(productoId.toString()),
+        ).use { c -> if (c.moveToFirst()) c.toProducto() else null }
+
+        if (updatedProd != null) {
+          val cat = updatedProd.catalogoId?.let { loadCatalogoById(db, it) }
+          val pos = updatedProd.isaacPosId?.let { loadIsaacPosById(db, it) }
+          val rowsToUpdate = mutableListOf<Pair<Long, Double>>()
+          db.rawQuery(
+            "SELECT id, precio_original FROM historial_precios WHERE producto_id = ?",
+            arrayOf(productoId.toString()),
+          ).use { c ->
+            while (c.moveToNext()) {
+              val hId = c.getLong(0)
+              val rawPrice = c.getDouble(1)
+              val (newUnitUsd, _) = PricingIntelligenceEngine.computeEffectiveUnitCostUsd(
+                rawPrice = rawPrice,
+                producto = updatedProd,
+                catalogo = cat,
+                posProduct = pos,
+                settings = pricingSettings,
+              )
+              if (newUnitUsd != null && newUnitUsd > 0.0) {
+                rowsToUpdate.add(hId to newUnitUsd)
+              }
+            }
+          }
+          for ((hId, newUnitUsd) in rowsToUpdate) {
+            val hCv = ContentValues().apply { put("costo_unitario_usd", newUnitUsd) }
+            db.update("historial_precios", hCv, "id = ?", arrayOf(hId.toString()))
+            recalculatedHistory = true
+          }
+        }
+
+        db.setTransactionSuccessful()
+      } finally {
+        db.endTransaction()
       }
-      when (esGravado) {
-        true -> put("es_gravado", 1)
-        false -> put("es_gravado", 0)
-        null -> putNull("es_gravado")
-      }
+      reloadTables(productos = true, historial = recalculatedHistory)
     }
-    db.update("productos", cv, "id = ?", arrayOf(productoId.toString()))
-    reloadTables(productos = true)
   }
 
   override suspend fun deleteProducto(productoId: Long) = withContext(Dispatchers.IO) {
@@ -421,121 +500,188 @@ class SqlitePedidosRepository(
     porcentajeIva: Double,
     pricingSettings: PricingSettings,
   ): CatalogImportSaveResult = withContext(Dispatchers.IO) {
-    val db = dbHelper.writableDatabase
-    val seleccionados = productosImportados.filter { it.seleccionado && it.nombre.isNotBlank() }
-    val posById = loadIsaacPosCache(db).associateBy { it.productoId }
-    val existingForProv = loadProductos(db).filter { it.proveedorId == proveedorId }
-    val existingByCode = existingForProv
-      .filter { it.codigo.isNotBlank() }
-      .associateBy { it.codigo.trim().lowercase() }
-      .toMutableMap()
-    val existingByName = existingForProv
-      .associateBy { IsaacPosSyncMatcher.normalizeKey(it.nombre) }
-      .toMutableMap()
+    dbMutex.withLock {
+      val db = dbHelper.writableDatabase
+      val seleccionados = productosImportados.filter { it.seleccionado && it.nombre.isNotBlank() }
+      val replaceAll = modoImportacion == ModoImportacionCatalogo.REEMPLAZAR_TODO
+      val now = System.currentTimeMillis()
+      var catalogoId = 0L
+      var updatedCount = 0
+      var insertedCount = 0
+      var unlinkedCount = 0
+      val obsoleteImagePaths = mutableListOf<String>()
 
-    val replaceAll = modoImportacion == ModoImportacionCatalogo.REEMPLAZAR_TODO
-    val now = System.currentTimeMillis()
-    var catalogoId = 0L
-    var updatedCount = 0
-    var insertedCount = 0
-    var unlinkedCount = 0
+      db.beginTransaction()
+      try {
+        val posById = loadIsaacPosCache(db).associateBy { it.productoId }
+        val existingForProv = loadProductos(db).filter { it.proveedorId == proveedorId }
+        val existingByCode = existingForProv
+          .filter { it.codigo.isNotBlank() }
+          .associateBy { it.codigo.trim().lowercase() }
+          .toMutableMap()
+        val existingByName = existingForProv
+          .associateBy { IsaacPosSyncMatcher.normalizeKey(it.nombre) }
+          .toMutableMap()
+        val keptProductIds = mutableSetOf<Long>()
 
-    db.beginTransaction()
-    try {
-      if (replaceAll) {
-        db.delete("productos", "proveedor_id = ?", arrayOf(proveedorId.toString()))
-      }
+        val cleanTasaFija = tasaFijaBs?.takeIf { moneda == MonedaCatalogo.VES && it > 0.0 && it.isFinite() }
+        val safeIva = porcentajeIva.coerceIn(0.0, 50.0)
+        val catValues = ContentValues().apply {
+          put("proveedor_id", proveedorId)
+          put("nombre_archivo", nombreArchivo)
+          put("formato", formato.name)
+          put("ruta_local", rutaLocal)
+          put("productos_importados", seleccionados.size)
+          put("importado_en", now)
+          put("moneda", moneda.name)
+          if (cleanTasaFija != null) put("tasa_fija_bs", cleanTasaFija) else putNull("tasa_fija_bs")
+          put("modo_iva", modoIva.name)
+          put("porcentaje_iva", safeIva)
+        }
+        catalogoId = db.insertOrThrow("catalogos", null, catValues)
 
-      val cleanTasaFija = tasaFijaBs?.takeIf { moneda == MonedaCatalogo.VES && it > 0.0 && it.isFinite() }
-      val safeIva = porcentajeIva.coerceIn(0.0, 50.0)
-      val catValues = ContentValues().apply {
-        put("proveedor_id", proveedorId)
-        put("nombre_archivo", nombreArchivo)
-        put("formato", formato.name)
-        put("ruta_local", rutaLocal)
-        put("productos_importados", seleccionados.size)
-        put("importado_en", now)
-        put("moneda", moneda.name)
-        if (cleanTasaFija != null) put("tasa_fija_bs", cleanTasaFija) else putNull("tasa_fija_bs")
-        put("modo_iva", modoIva.name)
-        put("porcentaje_iva", safeIva)
-      }
-      catalogoId = db.insertOrThrow("catalogos", null, catValues)
+        val newCatalogModel = CatalogoArchivo(
+          id = catalogoId,
+          proveedorId = proveedorId,
+          nombreArchivo = nombreArchivo,
+          formato = formato,
+          rutaLocal = rutaLocal,
+          productosImportados = seleccionados.size,
+          importadoEn = now,
+          moneda = moneda,
+          tasaFijaBs = cleanTasaFija,
+          modoIva = modoIva,
+          porcentajeIva = safeIva,
+        )
 
-      val newCatalogModel = CatalogoArchivo(
-        id = catalogoId,
-        proveedorId = proveedorId,
-        nombreArchivo = nombreArchivo,
-        formato = formato,
-        rutaLocal = rutaLocal,
-        productosImportados = seleccionados.size,
-        importadoEn = now,
-        moneda = moneda,
-        tasaFijaBs = cleanTasaFija,
-        modoIva = modoIva,
-        porcentajeIva = safeIva,
-      )
+        for (item in seleccionados) {
+          val codeKey = item.codigo.trim().lowercase()
+          val nameKey = IsaacPosSyncMatcher.normalizeKey(item.nombre)
+          val prevMatch = codeKey.takeIf { it.isNotBlank() }?.let { existingByCode[it] }
+            ?: existingByName[nameKey]
 
-      for (item in seleccionados) {
-        val codeKey = item.codigo.trim().lowercase()
-        val nameKey = IsaacPosSyncMatcher.normalizeKey(item.nombre)
-        val prevMatch = codeKey.takeIf { it.isNotBlank() }?.let { existingByCode[it] }
-          ?: existingByName[nameKey]
+          if (prevMatch != null) {
+            // Actualizar en sitio (tanto en ACTUALIZAR_Y_AGREGAR como en REEMPLAZAR_TODO)
+            // para preservar producto_id en pedido_items (v_repedido_habitual), vínculo POS y foto previa
+            val newUnit = item.unidad.trim().ifBlank { "u" }
+            val finalUnit = if (newUnit.equals("u", true) && !prevMatch.unidad.equals("u", true)) {
+              prevMatch.unidad
+            } else {
+              newUnit
+            }
+            val finalCode = if (prevMatch.codigo.isBlank() && item.codigo.isNotBlank()) item.codigo.trim() else prevMatch.codigo
+            val finalName = if (replaceAll) item.nombre.trim() else prevMatch.nombre
+            val finalCategory = if (item.categoria.isNotBlank()) item.categoria.trim() else prevMatch.categoria
+            val finalImage = item.imagenRuta?.takeIf { it.isNotBlank() } ?: prevMatch.imagenRuta
+            val finalPrice = item.precio ?: if (replaceAll) null else prevMatch.precio
 
-        if (!replaceAll && prevMatch != null) {
-          // Modo inteligente ACTUALIZAR_Y_AGREGAR: actualiza costo y metadatos sin duplicar ni perder vínculo POS
-          val newUnit = item.unidad.trim().ifBlank { "u" }
-          val finalUnit = if (newUnit.equals("u", true) && !prevMatch.unidad.equals("u", true)) {
-            prevMatch.unidad
-          } else {
-            newUnit
+            val updValues = ContentValues().apply {
+              put("catalogo_id", catalogoId)
+              put("codigo", finalCode)
+              put("nombre", finalName)
+              put("unidad", finalUnit)
+              put("categoria", finalCategory)
+              if (finalPrice != null) put("precio", finalPrice) else putNull("precio")
+              if (finalImage != null) put("imagen_ruta", finalImage) else putNull("imagen_ruta")
+              if (item.paginaPdf != null) put("pagina_pdf", item.paginaPdf)
+            }
+            db.update("productos", updValues, "id = ?", arrayOf(prevMatch.id.toString()))
+            keptProductIds.add(prevMatch.id)
+            updatedCount++
+            if (prevMatch.isaacPosId.isNullOrBlank()) {
+              unlinkedCount++
+            }
+
+            val updatedProd = prevMatch.copy(
+              catalogoId = catalogoId,
+              codigo = finalCode,
+              nombre = finalName,
+              unidad = finalUnit,
+              categoria = finalCategory,
+              precio = finalPrice,
+              imagenRuta = finalImage,
+            )
+            if (finalCode.isNotBlank()) existingByCode[finalCode.lowercase()] = updatedProd
+            existingByName[nameKey] = updatedProd
+
+            val price = item.precio
+            if (price != null && price > 0.0) {
+              val pos = prevMatch.isaacPosId?.let { posById[it] }
+              val (unitUsd, tasaUsada) = PricingIntelligenceEngine.computeEffectiveUnitCostUsd(
+                rawPrice = price,
+                producto = updatedProd,
+                catalogo = newCatalogModel,
+                posProduct = pos,
+                settings = pricingSettings,
+              )
+              if (unitUsd != null && unitUsd > 0.0) {
+                insertPriceHistoryRow(
+                  db = db,
+                  proveedorId = proveedorId,
+                  productoId = prevMatch.id,
+                  isaacPosId = prevMatch.isaacPosId,
+                  catalogoId = catalogoId,
+                  nombreProducto = updatedProd.nombre,
+                  unidad = finalUnit,
+                  precioOriginal = price,
+                  moneda = moneda,
+                  tasaUsadaBs = tasaUsada,
+                  costoUnitarioUsd = unitUsd,
+                  registradoEn = now,
+                )
+              }
+            }
+            continue
           }
-          val finalCode = if (prevMatch.codigo.isBlank() && item.codigo.isNotBlank()) item.codigo.trim() else prevMatch.codigo
-          val finalImage = item.imagenRuta?.takeIf { it.isNotBlank() } ?: prevMatch.imagenRuta
-          val finalPrice = item.precio ?: prevMatch.precio
 
-          val updValues = ContentValues().apply {
+          // Inserción nueva
+          val finalUnit = item.unidad.trim().ifBlank { "u" }
+          val prodValues = ContentValues().apply {
+            put("proveedor_id", proveedorId)
             put("catalogo_id", catalogoId)
-            put("codigo", finalCode)
+            put("codigo", item.codigo.trim())
+            put("nombre", item.nombre.trim())
             put("unidad", finalUnit)
-            if (finalPrice != null) put("precio", finalPrice) else putNull("precio")
-            if (finalImage != null) put("imagen_ruta", finalImage) else putNull("imagen_ruta")
-            if (item.paginaPdf != null) put("pagina_pdf", item.paginaPdf)
+            if (item.precio != null) put("precio", item.precio) else putNull("precio")
+            put("categoria", item.categoria.trim())
+            if (item.imagenRuta != null) put("imagen_ruta", item.imagenRuta) else putNull("imagen_ruta")
+            if (item.paginaPdf != null) put("pagina_pdf", item.paginaPdf) else putNull("pagina_pdf")
           }
-          db.update("productos", updValues, "id = ?", arrayOf(prevMatch.id.toString()))
-          updatedCount++
-          if (prevMatch.isaacPosId.isNullOrBlank()) {
-            unlinkedCount++
-          }
+          val newProdId = db.insertOrThrow("productos", null, prodValues)
+          keptProductIds.add(newProdId)
+          insertedCount++
+          unlinkedCount++
 
-          val updatedProd = prevMatch.copy(
+          val insertedProd = Producto(
+            id = newProdId,
+            proveedorId = proveedorId,
             catalogoId = catalogoId,
-            codigo = finalCode,
+            codigo = item.codigo.trim(),
+            nombre = item.nombre.trim(),
             unidad = finalUnit,
-            precio = finalPrice,
-            imagenRuta = finalImage,
+            precio = item.precio,
+            categoria = item.categoria.trim(),
           )
-          if (finalCode.isNotBlank()) existingByCode[finalCode.lowercase()] = updatedProd
-          existingByName[nameKey] = updatedProd
+          if (codeKey.isNotBlank()) existingByCode[codeKey] = insertedProd
+          existingByName[nameKey] = insertedProd
 
           val price = item.precio
           if (price != null && price > 0.0) {
-            val pos = prevMatch.isaacPosId?.let { posById[it] }
             val (unitUsd, tasaUsada) = PricingIntelligenceEngine.computeEffectiveUnitCostUsd(
               rawPrice = price,
-              producto = updatedProd,
+              producto = insertedProd,
               catalogo = newCatalogModel,
-              posProduct = pos,
+              posProduct = null,
               settings = pricingSettings,
             )
             if (unitUsd != null && unitUsd > 0.0) {
               insertPriceHistoryRow(
                 db = db,
                 proveedorId = proveedorId,
-                productoId = prevMatch.id,
-                isaacPosId = prevMatch.isaacPosId,
+                productoId = newProdId,
+                isaacPosId = null,
                 catalogoId = catalogoId,
-                nombreProducto = updatedProd.nombre,
+                nombreProducto = item.nombre.trim(),
                 unidad = finalUnit,
                 precioOriginal = price,
                 moneda = moneda,
@@ -545,102 +691,37 @@ class SqlitePedidosRepository(
               )
             }
           }
-          continue
         }
 
-        // Inserción nueva (o reemplazo completo preservando vínculo POS y overrides de coincidencias exactas)
-        val preservedPosId = if (replaceAll) prevMatch?.isaacPosId else null
-        val preservedStock = if (replaceAll) prevMatch?.stockPos else null
-        val preservedPvp = if (replaceAll) prevMatch?.precioVentaPos else null
-        val preservedPack = if (replaceAll) prevMatch?.unidadesPorEmpaque else null
-        val preservedTax = if (replaceAll) prevMatch?.esGravado else null
-        val finalUnit = item.unidad.trim().ifBlank { "u" }
-
-        val prodValues = ContentValues().apply {
-          put("proveedor_id", proveedorId)
-          put("catalogo_id", catalogoId)
-          put("codigo", item.codigo.trim())
-          put("nombre", item.nombre.trim())
-          put("unidad", finalUnit)
-          if (item.precio != null) put("precio", item.precio) else putNull("precio")
-          put("categoria", item.categoria.trim())
-          if (item.imagenRuta != null) put("imagen_ruta", item.imagenRuta) else putNull("imagen_ruta")
-          if (item.paginaPdf != null) put("pagina_pdf", item.paginaPdf) else putNull("pagina_pdf")
-          if (preservedStock != null) put("stock_pos", preservedStock) else putNull("stock_pos")
-          if (preservedPvp != null) put("precio_venta_pos", preservedPvp) else putNull("precio_venta_pos")
-          if (preservedPosId != null) put("isaac_pos_id", preservedPosId) else putNull("isaac_pos_id")
-          if (preservedPack != null) put("unidades_por_empaque", preservedPack) else putNull("unidades_por_empaque")
-          when (preservedTax) {
-            true -> put("es_gravado", 1)
-            false -> put("es_gravado", 0)
-            null -> putNull("es_gravado")
+        // En REEMPLAZAR_TODO, eliminar únicamente los productos antiguos que ya no existen en el nuevo catálogo
+        if (replaceAll) {
+          val removed = existingForProv.filter { it.id !in keptProductIds }
+          for (oldProd in removed) {
+            db.delete("productos", "id = ?", arrayOf(oldProd.id.toString()))
+            oldProd.imagenRuta?.takeIf { it.isNotBlank() }?.let { path ->
+              val stillUsed = db.rawQuery("SELECT COUNT(*) FROM productos WHERE imagen_ruta = ?", arrayOf(path)).use { c ->
+                if (c.moveToFirst()) c.getInt(0) > 0 else false
+              }
+              if (!stillUsed) obsoleteImagePaths.add(path)
+            }
           }
         }
-        val newProdId = db.insertOrThrow("productos", null, prodValues)
-        insertedCount++
-        if (preservedPosId.isNullOrBlank()) {
-          unlinkedCount++
-        }
 
-        val insertedProd = Producto(
-          id = newProdId,
-          proveedorId = proveedorId,
-          catalogoId = catalogoId,
-          codigo = item.codigo.trim(),
-          nombre = item.nombre.trim(),
-          unidad = finalUnit,
-          precio = item.precio,
-          categoria = item.categoria.trim(),
-          stockPos = preservedStock,
-          precioVentaPos = preservedPvp,
-          isaacPosId = preservedPosId,
-          unidadesPorEmpaque = preservedPack,
-          esGravado = preservedTax,
-        )
-        if (codeKey.isNotBlank()) existingByCode[codeKey] = insertedProd
-        existingByName[nameKey] = insertedProd
-
-        val price = item.precio
-        if (price != null && price > 0.0) {
-          val pos = preservedPosId?.let { posById[it] }
-          val (unitUsd, tasaUsada) = PricingIntelligenceEngine.computeEffectiveUnitCostUsd(
-            rawPrice = price,
-            producto = insertedProd,
-            catalogo = newCatalogModel,
-            posProduct = pos,
-            settings = pricingSettings,
-          )
-          if (unitUsd != null && unitUsd > 0.0) {
-            insertPriceHistoryRow(
-              db = db,
-              proveedorId = proveedorId,
-              productoId = newProdId,
-              isaacPosId = preservedPosId,
-              catalogoId = catalogoId,
-              nombreProducto = item.nombre.trim(),
-              unidad = finalUnit,
-              precioOriginal = price,
-              moneda = moneda,
-              tasaUsadaBs = tasaUsada,
-              costoUnitarioUsd = unitUsd,
-              registradoEn = now,
-            )
-          }
-        }
+        db.setTransactionSuccessful()
+      } finally {
+        db.endTransaction()
       }
 
-      db.setTransactionSuccessful()
-    } finally {
-      db.endTransaction()
-    }
+      obsoleteImagePaths.distinct().forEach { path -> runCatching { File(path).delete() } }
 
-    reloadSync()
-    CatalogImportSaveResult(
-      catalogoId = catalogoId,
-      updatedCount = updatedCount,
-      insertedCount = insertedCount,
-      unlinkedCount = unlinkedCount,
-    )
+      reloadSync()
+      CatalogImportSaveResult(
+        catalogoId = catalogoId,
+        updatedCount = updatedCount,
+        insertedCount = insertedCount,
+        unlinkedCount = unlinkedCount,
+      )
+    }
   }
 
   override suspend fun updateCatalogPricingConfig(
@@ -771,6 +852,7 @@ class SqlitePedidosRepository(
     remoteProviders: List<RemoteProviderSeed>,
   ): IsaacPosSyncSummary =
     withContext(Dispatchers.IO) {
+      dbMutex.withLock {
       val db = dbHelper.writableDatabase
       val existingProviders = loadProveedoresBasic(db)
       val existingProducts = loadProductos(db)
@@ -879,6 +961,7 @@ class SqlitePedidosRepository(
 
       reloadSync()
       plan.summary
+      }
     }
 
   override suspend fun assignIsaacPosProductsToProveedor(
@@ -1049,6 +1132,7 @@ class SqlitePedidosRepository(
   }
 
   override suspend fun savePedido(pedido: Pedido): Long = withContext(Dispatchers.IO) {
+    dbMutex.withLock {
     val db = dbHelper.writableDatabase
     var savedId = pedido.id
     db.beginTransaction()
@@ -1071,12 +1155,20 @@ class SqlitePedidosRepository(
         put("estado", pedido.estado.name)
         put("notas", pedido.notas.trim())
         put("incluir_precios", if (pedido.incluirPrecios) 1 else 0)
-        put("creado_en", pedido.creadoEn)
+        if (savedId == 0L) {
+          put("creado_en", pedido.creadoEn)
+        }
         if (pedido.enviadoEn != null) put("enviado_en", pedido.enviadoEn) else putNull("enviado_en")
         put("numero_oc", resolvedOc)
         put("estado_pago", pedido.estadoPago.name)
         put("monto_pagado", pedido.montoPagado.coerceAtLeast(0.0))
         if (resolvedDueDate != null) put("fecha_vencimiento", resolvedDueDate) else putNull("fecha_vencimiento")
+        put("moneda", pedido.moneda.name)
+        if (pedido.tasaAplicadaBs != null && pedido.tasaAplicadaBs > 0.0) {
+          put("tasa_aplicada_bs", pedido.tasaAplicadaBs)
+        } else {
+          putNull("tasa_aplicada_bs")
+        }
       }
       if (savedId == 0L) {
         savedId = db.insertOrThrow("pedidos", null, values)
@@ -1094,6 +1186,8 @@ class SqlitePedidosRepository(
           put("unidad", item.unidad)
           if (item.precioUnitario != null) put("precio_unitario", item.precioUnitario) else putNull("precio_unitario")
           put("cantidad", item.cantidad)
+          if (item.cantidadRecibida != null) put("cantidad_recibida", item.cantidadRecibida) else putNull("cantidad_recibida")
+          if (item.costoFacturado != null) put("costo_facturado", item.costoFacturado) else putNull("costo_facturado")
         }
         db.insertOrThrow("pedido_items", null, itemValues)
       }
@@ -1104,10 +1198,12 @@ class SqlitePedidosRepository(
     }
     reloadTables(pedidos = true, proveedores = true)
     savedId
+    }
   }
 
   override suspend fun saveMultiplePedidos(pedidos: List<Pedido>): List<Long> = withContext(Dispatchers.IO) {
     if (pedidos.isEmpty()) return@withContext emptyList()
+    dbMutex.withLock {
     val db = dbHelper.writableDatabase
     val savedIds = mutableListOf<Long>()
     db.beginTransaction()
@@ -1134,6 +1230,12 @@ class SqlitePedidosRepository(
           put("estado_pago", pedido.estadoPago.name)
           put("monto_pagado", pedido.montoPagado.coerceAtLeast(0.0))
           if (resolvedDueDate != null) put("fecha_vencimiento", resolvedDueDate) else putNull("fecha_vencimiento")
+          put("moneda", pedido.moneda.name)
+          if (pedido.tasaAplicadaBs != null && pedido.tasaAplicadaBs > 0.0) {
+            put("tasa_aplicada_bs", pedido.tasaAplicadaBs)
+          } else {
+            putNull("tasa_aplicada_bs")
+          }
         }
         val newId = db.insertOrThrow("pedidos", null, values)
         for (item in pedido.items) {
@@ -1156,46 +1258,55 @@ class SqlitePedidosRepository(
     }
     reloadTables(pedidos = true, proveedores = true)
     savedIds
+    }
   }
 
   override suspend fun updatePedidoEstado(pedidoId: Long, estado: PedidoEstado) =
     withContext(Dispatchers.IO) {
-      val db = dbHelper.writableDatabase
-      val now = System.currentTimeMillis()
-      val values = ContentValues().apply {
-        put("estado", estado.name)
-        if (estado == PedidoEstado.ENVIADO) {
-          put("enviado_en", now)
-        }
-        if (estado == PedidoEstado.RECIBIDO) {
-          put("recibido_en", now)
-        }
-      }
-      if (estado != PedidoEstado.BORRADOR) {
-        var provId = 0L
-        var existingOc = ""
-        var existingDue: Long? = null
-        db.rawQuery(
-          "SELECT proveedor_id, numero_oc, fecha_vencimiento FROM pedidos WHERE id = ?",
-          arrayOf(pedidoId.toString()),
-        ).use { c ->
-          if (c.moveToFirst()) {
-            provId = c.getLong(0)
-            existingOc = c.getStringOrNull(1).orEmpty()
-            existingDue = c.getLongOrNull(2)
+      dbMutex.withLock {
+        val db = dbHelper.writableDatabase
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+          val values = ContentValues().apply {
+            put("estado", estado.name)
+            if (estado == PedidoEstado.ENVIADO) {
+              put("enviado_en", now)
+            }
+            if (estado == PedidoEstado.RECIBIDO) {
+              put("recibido_en", now)
+            }
           }
-        }
-        if (existingOc.isBlank()) {
-          values.put("numero_oc", generateNextOcNumber(db, now))
-        }
-        if (existingDue == null && provId > 0L) {
-          computeDueDateForOrder(db, provId, estado, now)?.let {
-            values.put("fecha_vencimiento", it)
+          if (estado != PedidoEstado.BORRADOR) {
+            var provId = 0L
+            var existingOc = ""
+            var existingDue: Long? = null
+            db.rawQuery(
+              "SELECT proveedor_id, numero_oc, fecha_vencimiento FROM pedidos WHERE id = ?",
+              arrayOf(pedidoId.toString()),
+            ).use { c ->
+              if (c.moveToFirst()) {
+                provId = c.getLong(0)
+                existingOc = c.getStringOrNull(1).orEmpty()
+                existingDue = c.getLongOrNull(2)
+              }
+            }
+            if (existingOc.isBlank()) {
+              values.put("numero_oc", generateNextOcNumber(db, now))
+            }
+            if (existingDue == null && provId > 0L) {
+              computeDueDateForOrder(db, provId, estado, now)?.let {
+                values.put("fecha_vencimiento", it)
+              }
+            }
           }
+          db.update("pedidos", values, "id = ?", arrayOf(pedidoId.toString()))
+          db.setTransactionSuccessful()
+        } finally {
+          db.endTransaction()
         }
+        reloadTables(pedidos = true, proveedores = true)
       }
-      db.update("pedidos", values, "id = ?", arrayOf(pedidoId.toString()))
-      reloadTables(pedidos = true, proveedores = true)
     }
 
   override suspend fun updatePedidoPago(
@@ -1204,14 +1315,16 @@ class SqlitePedidosRepository(
     montoPagado: Double,
     fechaVencimiento: Long?,
   ) = withContext(Dispatchers.IO) {
-    val db = dbHelper.writableDatabase
-    val cv = ContentValues().apply {
-      put("estado_pago", estadoPago.name)
-      put("monto_pagado", montoPagado.coerceAtLeast(0.0))
-      if (fechaVencimiento != null) put("fecha_vencimiento", fechaVencimiento) else putNull("fecha_vencimiento")
+    dbMutex.withLock {
+      val db = dbHelper.writableDatabase
+      val cv = ContentValues().apply {
+        put("estado_pago", estadoPago.name)
+        put("monto_pagado", montoPagado.coerceAtLeast(0.0))
+        if (fechaVencimiento != null) put("fecha_vencimiento", fechaVencimiento) else putNull("fecha_vencimiento")
+      }
+      db.update("pedidos", cv, "id = ?", arrayOf(pedidoId.toString()))
+      reloadTables(pedidos = true, proveedores = true)
     }
-    db.update("pedidos", cv, "id = ?", arrayOf(pedidoId.toString()))
-    reloadTables(pedidos = true, proveedores = true)
   }
 
   override suspend fun savePedidoRecepcion(
@@ -1221,6 +1334,7 @@ class SqlitePedidosRepository(
     actualizarCatalogoCostos: Boolean,
     pricingSettings: PricingSettings,
   ): Int = withContext(Dispatchers.IO) {
+    dbMutex.withLock {
     val db = dbHelper.writableDatabase
     val now = System.currentTimeMillis()
     var updatedCatalogCosts = 0
@@ -1336,11 +1450,14 @@ class SqlitePedidosRepository(
       historial = updatedCatalogCosts > 0,
     )
     updatedCatalogCosts
+    }
   }
 
   override suspend fun deletePedido(pedidoId: Long) = withContext(Dispatchers.IO) {
-    dbHelper.writableDatabase.delete("pedidos", "id = ?", arrayOf(pedidoId.toString()))
-    reloadTables(pedidos = true, proveedores = true)
+    dbMutex.withLock {
+      dbHelper.writableDatabase.delete("pedidos", "id = ?", arrayOf(pedidoId.toString()))
+      reloadTables(pedidos = true, proveedores = true)
+    }
   }
 
   override suspend fun searchProductsFts(
@@ -1373,9 +1490,36 @@ class SqlitePedidosRepository(
     } else {
       arrayOf(matchExpr, safeLimit.toString())
     }
-    runCatching {
+    val ftsOk = runCatching {
       db.rawQuery(sql, args).use { c ->
         while (c.moveToNext()) result.add(c.toProducto())
+      }
+    }.isSuccess
+    if (!ftsOk) {
+      // Fallback resiliente a LIKE si el índice FTS4 reporta error
+      val like = "%${query.trim().lowercase()}%"
+      val fbSql = buildString {
+        append(
+          """
+          SELECT id, proveedor_id, catalogo_id, codigo, nombre, unidad, precio, categoria,
+                 imagen_ruta, pagina_pdf, stock_pos, precio_venta_pos, isaac_pos_id,
+                 unidades_por_empaque, es_gravado
+          FROM productos
+          WHERE (LOWER(nombre) LIKE ? OR LOWER(codigo) LIKE ? OR LOWER(unidad) LIKE ?)
+          """.trimIndent()
+        )
+        if (proveedorId != null) append(" AND proveedor_id = ?")
+        append(" ORDER BY nombre COLLATE NOCASE ASC LIMIT ?")
+      }
+      val fbArgs = if (proveedorId != null) {
+        arrayOf(like, like, like, proveedorId.toString(), safeLimit.toString())
+      } else {
+        arrayOf(like, like, like, safeLimit.toString())
+      }
+      runCatching {
+        db.rawQuery(fbSql, fbArgs).use { c ->
+          while (c.moveToNext()) result.add(c.toProducto())
+        }
       }
     }
     result
@@ -1398,7 +1542,7 @@ class SqlitePedidosRepository(
         v.cantidad_promedio,
         v.ultima_cantidad,
         p.stock_pos,
-        COALESCE(c.stock_minimo, ?) AS stock_min
+        COALESCE(c.stock_minimo, CAST(? AS REAL)) AS stock_min
       FROM v_repedido_habitual v
       INNER JOIN productos p ON p.id = v.producto_id
       LEFT JOIN isaac_pos_cache c ON c.producto_id = p.isaac_pos_id
@@ -1633,11 +1777,11 @@ class SqlitePedidosRepository(
       """
       SELECT pr.proveedor_id,
              SUM(CASE WHEN pr.stock_pos <= 0 THEN 1 ELSE 0 END) AS agotados,
-             SUM(CASE WHEN pr.stock_pos > 0 AND pr.stock_pos <= MAX(?, COALESCE(c.stock_minimo, ?)) THEN 1 ELSE 0 END) AS por_agotarse
+             SUM(CASE WHEN pr.stock_pos > 0 AND pr.stock_pos <= MAX(CAST(? AS REAL), COALESCE(c.stock_minimo, CAST(? AS REAL))) THEN 1 ELSE 0 END) AS por_agotarse
       FROM productos pr
       LEFT JOIN isaac_pos_cache c ON c.producto_id = pr.isaac_pos_id
       WHERE pr.stock_pos IS NOT NULL
-        AND pr.stock_pos <= MAX(?, COALESCE(c.stock_minimo, ?))
+        AND pr.stock_pos <= MAX(CAST(? AS REAL), COALESCE(c.stock_minimo, CAST(? AS REAL)))
       GROUP BY pr.proveedor_id
       """.trimIndent(),
       arrayOf(threshold.toString(), threshold.toString(), threshold.toString(), threshold.toString()),
@@ -1751,7 +1895,7 @@ class SqlitePedidosRepository(
              imagen_ruta, pagina_pdf, stock_pos, precio_venta_pos, isaac_pos_id,
              unidades_por_empaque, es_gravado
       FROM productos
-      ORDER BY LOWER(nombre) ASC
+      ORDER BY nombre COLLATE NOCASE ASC
       """.trimIndent(),
       null,
     ).use { c ->
@@ -1868,7 +2012,7 @@ class SqlitePedidosRepository(
       SELECT id, proveedor_id, proveedor_nombre, proveedor_telefono, estado, notas,
              incluir_precios, creado_en, enviado_en,
              numero_oc, estado_pago, monto_pagado, fecha_vencimiento,
-             recibido_en, notas_recepcion
+             recibido_en, notas_recepcion, moneda, tasa_aplicada_bs
       FROM pedidos
       ORDER BY creado_en DESC
       """.trimIndent(),
@@ -1893,6 +2037,8 @@ class SqlitePedidosRepository(
             fechaVencimiento = c.getLongOrNull(12),
             recibidoEn = c.getLongOrNull(13),
             notasRecepcion = c.getStringOrNull(14).orEmpty(),
+            moneda = MonedaCatalogo.fromDb(c.getStringOrNull(15)),
+            tasaAplicadaBs = c.getDoubleOrNull(16),
             items = itemsByPedido[id].orEmpty(),
           )
         )

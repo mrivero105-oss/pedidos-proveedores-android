@@ -16,10 +16,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -30,9 +36,12 @@ fun VisorTextoScreen(
   onCopyText: (String) -> Unit,
   onBack: () -> Unit,
 ) {
-  val content = remember(rutaLocal) {
-    runCatching { File(rutaLocal).readText(Charsets.UTF_8) }
-      .getOrElse { "No se pudo leer el archivo de texto guardado." }
+  var content by remember(rutaLocal) { mutableStateOf("Cargando texto...") }
+  LaunchedEffect(rutaLocal) {
+    content = withContext(Dispatchers.IO) {
+      runCatching { File(rutaLocal).readText(Charsets.UTF_8) }
+        .getOrElse { "No se pudo leer el archivo de texto guardado." }
+    }
   }
 
   Scaffold(

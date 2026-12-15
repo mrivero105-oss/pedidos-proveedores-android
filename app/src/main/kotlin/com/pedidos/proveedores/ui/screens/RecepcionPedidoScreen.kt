@@ -110,13 +110,13 @@ fun RecepcionPedidoScreen(
   fun parsedQty(item: PedidoItem): Double {
     val raw = drafts[item.id]?.qtyText.orEmpty().trim()
     if (raw.isEmpty()) return 0.0
-    return (PriceParser.parse(raw) ?: 0.0).coerceAtLeast(0.0)
+    return (PriceParser.parseDecimalInput(raw) ?: 0.0).coerceAtLeast(0.0)
   }
 
   fun parsedCost(item: PedidoItem): Double? {
     val raw = drafts[item.id]?.costText.orEmpty().trim()
     if (raw.isEmpty()) return null
-    return PriceParser.parse(raw)?.takeIf { it >= 0.0 }
+    return PriceParser.parseDecimalInput(raw)?.takeIf { it >= 0.0 }
   }
 
   // Totales y comparativa en vivo

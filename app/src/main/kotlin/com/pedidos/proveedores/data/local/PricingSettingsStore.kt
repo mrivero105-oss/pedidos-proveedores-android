@@ -28,14 +28,23 @@ class PricingSettingsStore(context: Context) {
   private val _settings = MutableStateFlow(load())
   val settings: StateFlow<PricingSettings> = _settings.asStateFlow()
 
+  private fun readDouble(bitsKey: String, legacyFloatKey: String, defaultValue: Double): Double {
+    return if (prefs.contains(bitsKey)) {
+      Double.fromBits(prefs.getLong(bitsKey, defaultValue.toRawBits()))
+        .takeIf { it.isFinite() } ?: defaultValue
+    } else {
+      prefs.getFloat(legacyFloatKey, defaultValue.toFloat()).toDouble()
+    }
+  }
+
   private fun load(): PricingSettings {
     val updatedAt = prefs.getLong(KEY_TASA_UPDATED_AT, -1L).takeIf { it > 0L }
     return PricingSettings(
-      tasaBsPorUsd = prefs.getFloat(KEY_TASA_BS, 0f).toDouble(),
+      tasaBsPorUsd = readDouble(KEY_TASA_BS_BITS, KEY_TASA_BS, 0.0),
       tasaUpdatedAtMillis = updatedAt,
       tasaSourceLabel = prefs.getString(KEY_TASA_SOURCE, "").orEmpty(),
-      defaultIvaPercent = prefs.getFloat(KEY_DEFAULT_IVA, 16f).toDouble().coerceIn(0.0, 50.0),
-      minOptimalSavingsPercent = prefs.getFloat(KEY_MIN_SAVINGS, 3f).toDouble().coerceIn(0.0, 50.0),
+      defaultIvaPercent = readDouble(KEY_DEFAULT_IVA_BITS, KEY_DEFAULT_IVA, 16.0).coerceIn(0.0, 50.0),
+      minOptimalSavingsPercent = readDouble(KEY_MIN_SAVINGS_BITS, KEY_MIN_SAVINGS, 3.0).coerceIn(0.0, 50.0),
     )
   }
 
@@ -44,6 +53,7 @@ class PricingSettingsStore(context: Context) {
     val now = System.currentTimeMillis()
     val cleanSource = sourceLabel.trim().ifBlank { "Manual" }
     prefs.edit()
+      .putLong(KEY_TASA_BS_BITS, rate.toRawBits())
       .putFloat(KEY_TASA_BS, rate.toFloat())
       .putLong(KEY_TASA_UPDATED_AT, now)
       .putString(KEY_TASA_SOURCE, cleanSource)
@@ -73,10 +83,13 @@ class PricingSettingsStore(context: Context) {
     }
 
     prefs.edit().apply {
+      putLong(KEY_TASA_BS_BITS, safeRate.toRawBits())
       putFloat(KEY_TASA_BS, safeRate.toFloat())
       if (now != null) putLong(KEY_TASA_UPDATED_AT, now) else remove(KEY_TASA_UPDATED_AT)
       putString(KEY_TASA_SOURCE, source)
+      putLong(KEY_DEFAULT_IVA_BITS, safeIva.toRawBits())
       putFloat(KEY_DEFAULT_IVA, safeIva.toFloat())
+      putLong(KEY_MIN_SAVINGS_BITS, safeSavings.toRawBits())
       putFloat(KEY_MIN_SAVINGS, safeSavings.toFloat())
     }.apply()
 
@@ -91,13 +104,23 @@ class PricingSettingsStore(context: Context) {
 
   fun updateMinOptimalSavingsPercent(percent: Double) {
     val safe = percent.coerceIn(0.0, 50.0)
-    prefs.edit().putFloat(KEY_MIN_SAVINGS, safe.toFloat()).apply()
+    prefs.edit()
+      .putLong(KEY_MIN_SAVINGS_BITS, safe.toRawBits())
+      .putFloat(KEY_MIN_SAVINGS, safe.toFloat())
+      .apply()
     _settings.value = _settings.value.copy(minOptimalSavingsPercent = safe)
+  }
+
+  fun reloadFromDisk() {
+    _settings.value = load()
   }
 
   companion object {
     private const val PREFS_NAME = "pedidos_pricing_settings"
     private const val KEY_TASA_BS = "tasa_bs_usd"
+    private const val KEY_TASA_BS_BITS = "tasa_bs_usd_bits"
+    private const val KEY_DEFAULT_IVA_BITS = "default_iva_percent_bits"
+    private const val KEY_MIN_SAVINGS_BITS = "min_optimal_savings_percent_bits"
     private const val KEY_TASA_UPDATED_AT = "tasa_updated_at"
     private const val KEY_TASA_SOURCE = "tasa_source"
     private const val KEY_DEFAULT_IVA = "default_iva_pct"

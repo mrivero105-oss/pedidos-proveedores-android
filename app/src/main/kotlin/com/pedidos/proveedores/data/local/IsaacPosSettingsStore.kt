@@ -35,14 +35,21 @@ class IsaacPosSettingsStore(context: Context) {
     val rawStoredKey = prefs.getString(KEY_API_KEY, "").orEmpty()
     val plainKey = SecureSecretBox.decrypt(rawStoredKey)
     if (plainKey.isNotBlank() && !SecureSecretBox.isEncrypted(rawStoredKey)) {
-      prefs.edit().putString(KEY_API_KEY, SecureSecretBox.encrypt(plainKey)).apply()
+      SecureSecretBox.encryptChecked(plainKey).onSuccess { enc ->
+        prefs.edit().putString(KEY_API_KEY, enc).apply()
+      }
+    }
+    val threshold = if (prefs.contains(KEY_LOW_STOCK_BITS)) {
+      Double.fromBits(prefs.getLong(KEY_LOW_STOCK_BITS, 5.0.toRawBits())).takeIf { it.isFinite() } ?: 5.0
+    } else {
+      prefs.getFloat(KEY_LOW_STOCK, 5f).toDouble()
     }
     return IsaacPosSettings(
       supabaseUrl = prefs.getString(KEY_URL, IsaacPosSettings.DEFAULT_SUPABASE_URL)
         ?.takeIf { it.isNotBlank() }
         ?: IsaacPosSettings.DEFAULT_SUPABASE_URL,
       publishableKey = plainKey,
-      lowStockThreshold = prefs.getFloat(KEY_LOW_STOCK, 5f).toDouble(),
+      lowStockThreshold = threshold,
       lastSyncMillis = lastSync,
     )
   }
@@ -51,10 +58,15 @@ class IsaacPosSettingsStore(context: Context) {
     val cleanUrl = supabaseUrl.trim().trimEnd('/').ifBlank { IsaacPosSettings.DEFAULT_SUPABASE_URL }
     val cleanKey = publishableKey.trim()
     val cleanThreshold = lowStockThreshold.coerceAtLeast(0.0)
-    val storedKey = if (cleanKey.isNotBlank()) SecureSecretBox.encrypt(cleanKey) else ""
+    val storedKey = if (cleanKey.isNotBlank()) {
+      SecureSecretBox.encryptChecked(cleanKey).getOrElse {
+        throw IllegalStateException("No se pudo cifrar la clave de Supabase con Android Keystore.", it)
+      }
+    } else ""
     prefs.edit()
       .putString(KEY_URL, cleanUrl)
       .putString(KEY_API_KEY, storedKey)
+      .putLong(KEY_LOW_STOCK_BITS, cleanThreshold.toRawBits())
       .putFloat(KEY_LOW_STOCK, cleanThreshold.toFloat())
       .apply()
     _settings.value = _settings.value.copy(
@@ -80,6 +92,7 @@ class IsaacPosSettingsStore(context: Context) {
     private const val KEY_URL = "supabase_url"
     private const val KEY_API_KEY = "supabase_publishable_key"
     private const val KEY_LOW_STOCK = "low_stock_threshold"
+    private const val KEY_LOW_STOCK_BITS = "low_stock_threshold_bits"
     private const val KEY_LAST_SYNC = "last_sync_millis"
   }
 }

@@ -29,17 +29,34 @@ object SecureSecretBox {
 
   fun encrypt(plainText: String): String {
     if (plainText.isBlank()) return ""
+    return encryptChecked(plainText).getOrThrow()
+  }
+
+  /**
+   * Cifra con Android Keystore AES-256-GCM sin degradar nunca a texto plano.
+   * Si la clave del Keystore fue invalidada, intenta regenerarla una vez antes de fallar.
+   */
+  fun encryptChecked(plainText: String): Result<String> {
+    if (plainText.isBlank()) return Result.success("")
     return runCatching {
-      val key = getOrCreateSecretKey()
-      val cipher = Cipher.getInstance(TRANSFORMATION)
-      cipher.init(Cipher.ENCRYPT_MODE, key)
-      val iv = cipher.iv
-      val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-      val combined = ByteArray(iv.size + cipherBytes.size)
-      System.arraycopy(iv, 0, combined, 0, iv.size)
-      System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
-      PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
-    }.getOrDefault(plainText)
+      encryptWithCurrentKey(plainText)
+    }.recoverCatching {
+      // Si el alias en Keystore quedó corrupto/invalidado, regenerar una vez y reintentar
+      resetSecretKey()
+      encryptWithCurrentKey(plainText)
+    }
+  }
+
+  private fun encryptWithCurrentKey(plainText: String): String {
+    val key = getOrCreateSecretKey()
+    val cipher = Cipher.getInstance(TRANSFORMATION)
+    cipher.init(Cipher.ENCRYPT_MODE, key)
+    val iv = cipher.iv
+    val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+    val combined = ByteArray(iv.size + cipherBytes.size)
+    System.arraycopy(iv, 0, combined, 0, iv.size)
+    System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
+    return PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
   }
 
   fun decrypt(stored: String?): String {
@@ -60,6 +77,17 @@ object SecureSecretBox {
     }.getOrDefault("")
   }
 
+  @Synchronized
+  private fun resetSecretKey() {
+    runCatching {
+      val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+      if (ks.containsAlias(KEY_ALIAS)) {
+        ks.deleteEntry(KEY_ALIAS)
+      }
+    }
+  }
+
+  @Synchronized
   private fun getOrCreateSecretKey(): SecretKey {
     val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
     val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey

@@ -298,9 +298,14 @@ object ProviderLogoExtractor {
           val targetW = (safeW * scale).toInt().coerceAtLeast(1)
           val targetH = (safeH * scale).toInt().coerceAtLeast(1)
           val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-          bmp.eraseColor(Color.WHITE)
-          page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-          bmp
+          try {
+            bmp.eraseColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bmp
+          } catch (t: Throwable) {
+            bmp.recycle()
+            throw t
+          }
         }
       }
     }

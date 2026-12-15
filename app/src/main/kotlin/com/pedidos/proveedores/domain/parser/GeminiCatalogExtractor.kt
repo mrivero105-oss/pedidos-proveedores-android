@@ -177,10 +177,15 @@ class GeminiCatalogExtractor {
               }
             } else {
               failedBatches.add("Págs. ${pageNumbers.first}-${pageNumbers.last}: ${err.message}")
+              if (isFatalAuthOrNetworkError(err)) {
+                pageIdx = totalPages
+              }
             }
           }
 
-          pageIdx = endExclusive
+          if (pageIdx < totalPages) {
+            pageIdx = endExclusive
+          }
           if (pageIdx < totalPages) {
             delay(1200L)
           }
@@ -234,11 +239,16 @@ class GeminiCatalogExtractor {
 
       val batchImages = mutableListOf<Pair<Int, String>>()
       for (i in idx until endExclusive) {
+        ensureActive()
         val bmp = MlKitImageOcrExtractor.decodeScaledBitmap(imageFiles[i], maxDimension = 1200) ?: continue
-        val baos = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 80, baos)
-        bmp.recycle()
-        val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        val bytes = try {
+          val baos = ByteArrayOutputStream()
+          bmp.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+          baos.toByteArray()
+        } finally {
+          bmp.recycle()
+        }
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
         batchImages.add((i + 1) to b64)
       }
 
@@ -281,11 +291,16 @@ class GeminiCatalogExtractor {
             }
           } else {
             failedBatches.add("Imágenes ${idx + 1}-$endExclusive: ${err.message}")
+            if (isFatalAuthOrNetworkError(err)) {
+              idx = total
+            }
           }
         }
       }
 
-      idx = endExclusive
+      if (idx < total) {
+        idx = endExclusive
+      }
       if (idx < total) {
         delay(1200L)
       }
@@ -670,6 +685,12 @@ class GeminiCatalogExtractor {
         }.getOrNull()
         throw ModelUnavailableException(apiError?.ifBlank { null } ?: "Modelo $model no disponible (HTTP 404).")
       }
+      if (status == 400 || status == 401 || status == 403) {
+        val apiError = runCatching {
+          JSONObject(rawResponse).optJSONObject("error")?.optString("message")
+        }.getOrNull()
+        throw FatalGeminiAuthException(apiError?.ifBlank { null } ?: "Acceso denegado o API key inválida (HTTP $status).")
+      }
       if (status !in 200..299) {
         val apiError = runCatching {
           JSONObject(rawResponse).optJSONObject("error")?.optString("message")
@@ -699,6 +720,13 @@ class GeminiCatalogExtractor {
     }
   }
 
+  private fun isFatalAuthOrNetworkError(err: Throwable): Boolean {
+    if (err is FatalGeminiAuthException || err is java.net.UnknownHostException) return true
+    val msg = err.message.orEmpty().lowercase()
+    return msg.contains("api key") || msg.contains("permission") || msg.contains("http 401") || msg.contains("http 403")
+  }
+
+  private class FatalGeminiAuthException(message: String) : Exception(message)
   private class TransientGeminiException(
     message: String,
     val retryAfterMs: Long? = null,

@@ -156,26 +156,37 @@ $btnRun.Add_Click({
   $txtLog.Text = "1/3 Guardando tools\.env localmente..." + "`r`n"
   $form.Refresh()
 
+  $existingUrl = "https://puvqiipussyktfmgafgv.supabase.co"
+  if (Test-Path $envPath) {
+    $urlMatch = Select-String -Path $envPath -Pattern '^\s*SUPABASE_URL\s*=\s*(.+)$' | Select-Object -First 1
+    if ($urlMatch -and $urlMatch.Matches[0].Groups[1].Value.Trim()) {
+      $existingUrl = $urlMatch.Matches[0].Groups[1].Value.Trim().Trim('"').Trim("'")
+    }
+  }
+  $pgPassSafe = $txtPass.Text.Replace('"', '\"')
+  $pgDbTrim = $txtDb.Text.Trim()
+  $syncModeFlag = if ($pgDbTrim) { "--bidirectional" } else { "--push-rest" }
+
   $envLines = @(
     "# Generado localmente por configurar_sync_gui.ps1 (excluido en .gitignore)",
-    "SUPABASE_URL=https://puvqiipussyktfmgafgv.supabase.co",
+    "SUPABASE_URL=$existingUrl",
     "SUPABASE_SERVICE_ROLE_KEY=$keyVal",
     "LOCAL_PG_HOST=127.0.0.1",
     "LOCAL_PG_PORT=5432",
-    "LOCAL_PG_DB=$($txtDb.Text.Trim())",
+    "LOCAL_PG_DB=$pgDbTrim",
     "LOCAL_PG_USER=$($txtUser.Text.Trim())",
-    "LOCAL_PG_PASSWORD=$($txtPass.Text)",
+    "LOCAL_PG_PASSWORD=`"$pgPassSafe`"",
     "LOCAL_PG_PSQL=C:\Program Files\PostgreSQL\16\bin\psql.exe",
     "ISAAC_POS_BACKUP_DIR=C:\IsaacPOS_Respaldos",
     "ISAAC_POS_COMPANY_ID=2"
   )
   [IO.File]::WriteAllLines($envPath, $envLines, (New-Object System.Text.UTF8Encoding($false)))
 
-  $txtLog.AppendText("2/3 Probando sincronización real hacia Supabase..." + "`r`n")
+  $txtLog.AppendText("2/3 Probando sincronización real hacia Supabase ($syncModeFlag)..." + "`r`n")
   $form.Refresh()
 
   try {
-    $syncOutput = & python.exe $syncScript --push-rest 2>&1 | Out-String
+    $syncOutput = & python.exe $syncScript $syncModeFlag 2>&1 | Out-String
     $syncCode = $LASTEXITCODE
     $txtLog.AppendText($syncOutput.Trim() + "`r`n")
     $form.Refresh()
@@ -189,7 +200,11 @@ $btnRun.Add_Click({
     $txtLog.AppendText("3/3 Registrando Tarea Programada de Windows (cada 15 min)..." + "`r`n")
     $form.Refresh()
 
-    $taskOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installTaskScript -IntervalMinutes 15 2>&1 | Out-String
+    if ($pgDbTrim) {
+      $taskOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installTaskScript -IntervalMinutes 15 -Bidirectional 2>&1 | Out-String
+    } else {
+      $taskOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installTaskScript -IntervalMinutes 15 2>&1 | Out-String
+    }
     $taskCode = $LASTEXITCODE
     $txtLog.AppendText($taskOutput.Trim() + "`r`n")
 

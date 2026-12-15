@@ -325,8 +325,15 @@ data class Pedido(
   val fechaVencimiento: Long? = null,
   val recibidoEn: Long? = null,
   val notasRecepcion: String = "",
+  val moneda: MonedaCatalogo = MonedaCatalogo.USD,
+  val tasaAplicadaBs: Double? = null,
   val items: List<PedidoItem> = emptyList(),
 ) {
+  val simboloMoneda: String
+    get() = if (moneda == MonedaCatalogo.VES) "Bs. " else "$"
+
+  val totalEfectivo: Double?
+    get() = totalRecibido ?: totalEstimado
   val totalCantidad: Double
     get() = items.sumOf { it.cantidad }
 

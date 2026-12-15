@@ -90,6 +90,12 @@ fun VisorImagenScreen(
     }
   }
 
+  androidx.compose.runtime.DisposableEffect(Unit) {
+    onDispose {
+      bitmap = null
+    }
+  }
+
   Scaffold(
     topBar = {
       TopAppBar(

@@ -48,6 +48,10 @@ class BusinessProfileStore(context: Context) {
     _profile.value = clean
   }
 
+  fun reloadFromDisk() {
+    _profile.value = load()
+  }
+
   companion object {
     private const val PREFS_NAME = "isaac_orders_business_profile"
     private const val KEY_NAME = "business_name"

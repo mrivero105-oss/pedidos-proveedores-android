@@ -2,4 +2,5 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="pedidos_ai_settings.xml" />
     <exclude domain="sharedpref" path="pedidos_isaac_pos_settings.xml" />
+    <exclude domain="database" path="." />
 </full-backup-content>

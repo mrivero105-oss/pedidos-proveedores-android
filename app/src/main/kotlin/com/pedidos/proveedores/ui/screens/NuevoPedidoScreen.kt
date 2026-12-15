@@ -150,9 +150,15 @@ fun NuevoPedidoScreen(
     return
   }
 
-  val selectedProvResumen = proveedores.firstOrNull { it.proveedor.id == draft.proveedorId }
-    ?: proveedores.first().also { onSelectProveedor(it.proveedor.id) }
+  val matchedProvResumen = proveedores.firstOrNull { it.proveedor.id == draft.proveedorId }
+  val selectedProvResumen = matchedProvResumen ?: proveedores.first()
   val selectedProv = selectedProvResumen.proveedor
+
+  androidx.compose.runtime.LaunchedEffect(matchedProvResumen, selectedProv.id) {
+    if (matchedProvResumen == null) {
+      onSelectProveedor(selectedProv.id)
+    }
+  }
 
   val provProducts = remember(allProductos, selectedProv.id) {
     allProductos.filter { it.proveedorId == selectedProv.id }

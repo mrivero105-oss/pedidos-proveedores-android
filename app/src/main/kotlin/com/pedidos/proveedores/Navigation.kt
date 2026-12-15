@@ -23,7 +23,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,16 +35,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.pedidos.proveedores.data.local.AppThemeMode
-import com.pedidos.proveedores.domain.model.MonedaCatalogo
 import com.pedidos.proveedores.domain.model.Pedido
 import com.pedidos.proveedores.domain.model.PedidoEstado
 import com.pedidos.proveedores.domain.parser.PendingSharedPayload
 import com.pedidos.proveedores.domain.parser.SharedInboxStaging
-import com.pedidos.proveedores.domain.pricing.PricingIntelligenceEngine
 import com.pedidos.proveedores.domain.whatsapp.WhatsAppOrderFormatter
 import com.pedidos.proveedores.domain.whatsapp.WhatsAppSender
 import com.pedidos.proveedores.ui.AppViewModel
@@ -89,29 +87,29 @@ fun MainNavigation(
   val backStack = rememberNavBackStack(HomeRoute)
   var selectedTab by rememberSaveable { mutableIntStateOf(TAB_PROVEEDORES) }
 
-  val proveedores by viewModel.proveedoresResumen.collectAsState()
-  val productos by viewModel.productos.collectAsState()
-  val catalogos by viewModel.catalogos.collectAsState()
-  val pedidos by viewModel.pedidos.collectAsState()
-  val importState by viewModel.importState.collectAsState()
-  val orderDraft by viewModel.orderDraft.collectAsState()
-  val snackbarMessage by viewModel.snackbarMessage.collectAsState()
-  val aiSettings by viewModel.aiSettings.collectAsState()
-  val aiTestRunning by viewModel.aiTestRunning.collectAsState()
-  val aiTestFeedback by viewModel.aiTestFeedback.collectAsState()
-  val otaSettings by viewModel.otaSettings.collectAsState()
-  val otaState by viewModel.otaState.collectAsState()
-  val isaacPosSettings by viewModel.isaacPosSettings.collectAsState()
-  val isaacPosState by viewModel.isaacPosState.collectAsState()
-  val isaacPosProductos by viewModel.isaacPosProductos.collectAsState()
-  val historialPrecios by viewModel.historialPrecios.collectAsState()
-  val pricingSettings by viewModel.pricingSettings.collectAsState()
-  val bcvRefreshing by viewModel.bcvRefreshing.collectAsState()
-  val batchImageSearch by viewModel.batchImageSearch.collectAsState()
-  val backupRunning by viewModel.backupRunning.collectAsState()
-  val backupStatusMessage by viewModel.backupStatusMessage.collectAsState()
-  val businessProfile by viewModel.businessProfile.collectAsState()
-  val extractingProviderLogo by viewModel.extractingProviderLogo.collectAsState()
+  val proveedores by viewModel.proveedoresResumen.collectAsStateWithLifecycle()
+  val productos by viewModel.productos.collectAsStateWithLifecycle()
+  val catalogos by viewModel.catalogos.collectAsStateWithLifecycle()
+  val pedidos by viewModel.pedidos.collectAsStateWithLifecycle()
+  val importState by viewModel.importState.collectAsStateWithLifecycle()
+  val orderDraft by viewModel.orderDraft.collectAsStateWithLifecycle()
+  val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+  val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
+  val aiTestRunning by viewModel.aiTestRunning.collectAsStateWithLifecycle()
+  val aiTestFeedback by viewModel.aiTestFeedback.collectAsStateWithLifecycle()
+  val otaSettings by viewModel.otaSettings.collectAsStateWithLifecycle()
+  val otaState by viewModel.otaState.collectAsStateWithLifecycle()
+  val isaacPosSettings by viewModel.isaacPosSettings.collectAsStateWithLifecycle()
+  val isaacPosState by viewModel.isaacPosState.collectAsStateWithLifecycle()
+  val isaacPosProductos by viewModel.isaacPosProductos.collectAsStateWithLifecycle()
+  val pricingSettings by viewModel.pricingSettings.collectAsStateWithLifecycle()
+  val pricingSummary by viewModel.pricingSummary.collectAsStateWithLifecycle()
+  val bcvRefreshing by viewModel.bcvRefreshing.collectAsStateWithLifecycle()
+  val batchImageSearch by viewModel.batchImageSearch.collectAsStateWithLifecycle()
+  val backupRunning by viewModel.backupRunning.collectAsStateWithLifecycle()
+  val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
+  val businessProfile by viewModel.businessProfile.collectAsStateWithLifecycle()
+  val extractingProviderLogo by viewModel.extractingProviderLogo.collectAsStateWithLifecycle()
   val lifecycleOwner = LocalLifecycleOwner.current
 
   // Auto-sincronización silenciosa con Isaac POS cada vez que vuelves a la app (si pasaron >= 5 min)
@@ -129,24 +127,6 @@ fun MainNavigation(
     isaacPosProductos.associate { it.productoId to it.stockMinimo }
   }
 
-  val pricingSummary = remember(
-    proveedores,
-    productos,
-    catalogos,
-    isaacPosProductos,
-    historialPrecios,
-    pricingSettings,
-  ) {
-    PricingIntelligenceEngine.analyze(
-      proveedores = proveedores.map { it.proveedor },
-      productos = productos,
-      catalogos = catalogos,
-      posProducts = isaacPosProductos,
-      historialPrecios = historialPrecios,
-      settings = pricingSettings,
-    )
-  }
-
   val snackbarHostState = remember { SnackbarHostState() }
   var whatsAppDialogPedido by remember { mutableStateOf<Pair<Pedido, Boolean>?>(null) }
   var showAiSettingsDialog by remember { mutableStateOf(false) }
@@ -155,16 +135,7 @@ fun MainNavigation(
   var showBusinessProfileDialog by remember { mutableStateOf(false) }
   var openPendingPaymentsTrigger by remember { mutableIntStateOf(0) }
 
-  fun currencySymbolForPedido(pedido: Pedido): String {
-    val catsById = catalogos.associateBy { it.id }
-    val prodsById = productos.associateBy { it.id }
-    val monedas = pedido.items.mapNotNull { item ->
-      val catId = item.productoId?.let { prodsById[it]?.catalogoId }
-      catId?.let { catsById[it]?.moneda }
-    }
-    val allVes = monedas.isNotEmpty() && monedas.all { it == MonedaCatalogo.VES }
-    return if (allVes) "Bs. " else "$"
-  }
+  fun currencySymbolForPedido(pedido: Pedido): String = pedido.simboloMoneda
 
   val otaAvailableTag = when (val s = otaState) {
     is OtaUiState.UpdateAvailable -> s.release.tagName
@@ -189,7 +160,12 @@ fun MainNavigation(
     ) {
       NavDisplay(
         backStack = backStack,
-        onBack = { backStack.removeLastOrNull() },
+        onBack = {
+          if (backStack.lastOrNull() is ImportarCatalogoRoute) {
+            viewModel.cancelCatalogImport()
+          }
+          backStack.removeLastOrNull()
+        },
         entryProvider = entryProvider {
           entry<HomeRoute> {
             Scaffold(
@@ -730,9 +706,13 @@ fun MainNavigation(
         if (isFromDraft) {
           viewModel.setOrderIncludePrices(incluirPrecios)
           viewModel.saveCurrentOrder(PedidoEstado.ENVIADO) { saved ->
-            val launched = WhatsAppSender.sendMessage(context, saved.proveedorTelefono, msg)
+            val finalMsg = WhatsAppOrderFormatter.format(
+              pedido = saved.copy(incluirPrecios = incluirPrecios),
+              currencySymbol = currencySymbolForPedido(saved),
+            )
+            val launched = WhatsAppSender.sendMessage(context, saved.proveedorTelefono, finalMsg)
             if (!launched) {
-              WhatsAppSender.copyToClipboard(context, msg)
+              WhatsAppSender.copyToClipboard(context, finalMsg)
               viewModel.showMessage("No se encontró app para compartir; el texto se copió al portapapeles")
             }
           }

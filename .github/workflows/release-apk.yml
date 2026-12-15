@@ -38,9 +38,12 @@ jobs:
       - name: Resolver versión
         id: version
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW_VERSION="${{ github.event.inputs.version_name }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW_VERSION="$INPUT_VERSION_NAME"
             TAG="v${RAW_VERSION#v}"
           else
             TAG="${GITHUB_REF_NAME}"
@@ -112,7 +115,8 @@ jobs:
             echo "key_alias=${RESOLVED_ALIAS}" >> "$GITHUB_OUTPUT"
             echo "key_password=${KEY_PASS}" >> "$GITHUB_OUTPUT"
           else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Falta el secret KEYSTORE_BASE64. Se aborta para evitar publicar un APK debug incompatible con actualizaciones OTA."
+            exit 1
           fi
 
       - name: Compilar APK
@@ -127,15 +131,9 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ steps.signing.outputs.key_alias }}
           SIGNING_KEY_PASSWORD: ${{ steps.signing.outputs.key_password }}
         run: |
-          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
-            ./gradlew assembleRelease --no-daemon
-            APK_SRC="app/build/outputs/apk/release/app-release.apk"
-            APK_OUT="pedidos-proveedores-${APP_VERSION_NAME}-release.apk"
-          else
-            ./gradlew assembleDebug --no-daemon
-            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
-            APK_OUT="pedidos-proveedores-${APP_VERSION_NAME}-debug.apk"
-          fi
+          ./gradlew assembleRelease --no-daemon
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="pedidos-proveedores-${APP_VERSION_NAME}-release.apk"
           cp "$APK_SRC" "$APK_OUT"
           SHA=$(sha256sum "$APK_OUT" | awk '{print $1}')
           echo "apk_file=${APK_OUT}" >> "$GITHUB_OUTPUT"

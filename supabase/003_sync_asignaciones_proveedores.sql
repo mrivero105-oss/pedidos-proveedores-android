@@ -17,6 +17,21 @@
 --   2. Pega y ejecuta este script completo (es 100% idempotente).
 -- ============================================================================
 
+-- Asegurar que no existan dos proveedores principales simultáneos para el mismo producto
+delete from public.cloud_producto_proveedor a
+using public.cloud_producto_proveedor b
+where a.producto_id = b.producto_id
+  and a.es_principal = true
+  and b.es_principal = true
+  and (
+    coalesce(a.actualizado_el, to_timestamp(0)) < coalesce(b.actualizado_el, to_timestamp(0))
+    or (coalesce(a.actualizado_el, to_timestamp(0)) = coalesce(b.actualizado_el, to_timestamp(0)) and a.ctid < b.ctid)
+  );
+
+create unique index if not exists cloud_producto_proveedor_principal_uidx
+  on public.cloud_producto_proveedor (producto_id)
+  where es_principal = true;
+
 create or replace function public.rpc_assign_products_to_provider(
   p_proveedor_nombre text,
   p_producto_ids text[],
@@ -88,14 +103,22 @@ begin
     where id = v_provider_id;
   end if;
 
-  -- 2. Si se solicita reemplazo, quitar vínculos previos con otros proveedores para evitar duplicidad
-  if coalesce(p_replace_existing, true) then
+  -- 2 y 3. En una sola operación atómica: si se solicita reemplazo, quitar vínculos previos
+  --        con otros proveedores rescatando unidad_pedido, costo_unitario y stock_minimo previos
+  --        para no perder metadatos de compras de Isaac POS al reasignar.
+  with deleted_prev as (
     delete from public.cloud_producto_proveedor
-    where producto_id = any(v_clean_ids)
-      and proveedor_id <> v_provider_id;
-  end if;
-
-  -- 3. Insertar o actualizar vínculos únicamente para productos reales existentes en cloud_productos
+    where coalesce(p_replace_existing, true)
+      and producto_id = any(v_clean_ids)
+      and proveedor_id <> v_provider_id
+    returning producto_id, unidad_pedido, costo_unitario, stock_minimo, es_principal
+  ),
+  prev_best as (
+    select distinct on (producto_id)
+      producto_id, unidad_pedido, costo_unitario, stock_minimo
+    from deleted_prev
+    order by producto_id, es_principal desc
+  )
   insert into public.cloud_producto_proveedor (
     producto_id,
     proveedor_id,
@@ -108,16 +131,18 @@ begin
   select
     p.id,
     v_provider_id,
-    coalesce(v_clean_unit, 'u'),
-    p_costo_unitario,
-    5,
+    coalesce(v_clean_unit, pb.unidad_pedido, 'u'),
+    coalesce(p_costo_unitario, pb.costo_unitario),
+    coalesce(pb.stock_minimo, 5),
     true,
     now()
   from public.cloud_productos p
+  left join prev_best pb on pb.producto_id = p.id
   where p.id = any(v_clean_ids)
   on conflict (producto_id, proveedor_id) do update set
-    unidad_pedido = coalesce(v_clean_unit, public.cloud_producto_proveedor.unidad_pedido),
-    costo_unitario = coalesce(p_costo_unitario, public.cloud_producto_proveedor.costo_unitario),
+    unidad_pedido = coalesce(v_clean_unit, public.cloud_producto_proveedor.unidad_pedido, excluded.unidad_pedido),
+    costo_unitario = coalesce(p_costo_unitario, public.cloud_producto_proveedor.costo_unitario, excluded.costo_unitario),
+    stock_minimo = coalesce(public.cloud_producto_proveedor.stock_minimo, excluded.stock_minimo, 5),
     es_principal = true,
     actualizado_el = now();
 

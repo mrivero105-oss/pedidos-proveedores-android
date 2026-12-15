@@ -313,7 +313,7 @@ fun PedidoDetalleScreen(
                 Column {
                   Text("Pedido", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                   Text(
-                    text = pedido.totalEstimado?.let { PriceParser.formatCurrency(it) } ?: "${PriceParser.formatQuantity(pedido.totalCantidad)} ítems",
+                    text = pedido.totalEstimado?.let { PriceParser.formatCurrency(it, pedido.simboloMoneda) } ?: "${PriceParser.formatQuantity(pedido.totalCantidad)} ítems",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                   )
@@ -321,7 +321,7 @@ fun PedidoDetalleScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                   Text("Recibido real", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                   Text(
-                    text = pedido.totalRecibido?.let { PriceParser.formatCurrency(it) }
+                    text = pedido.totalRecibido?.let { PriceParser.formatCurrency(it, pedido.simboloMoneda) }
                       ?: "${PriceParser.formatQuantity(pedido.totalCantidadRecibida ?: 0.0)} ítems",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
@@ -333,7 +333,7 @@ fun PedidoDetalleScreen(
                     Text("Diferencia", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val sign = if (d > 0.009) "+" else ""
                     Text(
-                      text = if (kotlin.math.abs(d) <= 0.009) "$0.00" else "$sign${PriceParser.formatCurrency(d)}",
+                      text = if (kotlin.math.abs(d) <= 0.009) PriceParser.formatCurrency(0.0, pedido.simboloMoneda) else "$sign${PriceParser.formatCurrency(d, pedido.simboloMoneda)}",
                       style = MaterialTheme.typography.titleSmall,
                       fontWeight = FontWeight.Bold,
                       color = accent,
@@ -372,7 +372,7 @@ fun PedidoDetalleScreen(
       // Tarjeta de Control de pago al proveedor
       item(key = "payment_control_card") {
         val isOverdue = pedido.estaVencido()
-        val total = pedido.totalEstimado ?: 0.0
+        val total = pedido.totalEfectivo ?: 0.0
         Card(
           shape = RoundedCornerShape(16.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -439,7 +439,7 @@ fun PedidoDetalleScreen(
               Column {
                 if (total > 0.0) {
                   Text(
-                    text = "Abonado: ${PriceParser.formatCurrency(pedido.montoPagado)} · Resta: ${PriceParser.formatCurrency(pedido.saldoPendiente)}",
+                    text = "Abonado: ${PriceParser.formatCurrency(pedido.montoPagado, pedido.simboloMoneda)} · Resta: ${PriceParser.formatCurrency(pedido.saldoPendiente, pedido.simboloMoneda)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = when {
                       pedido.estadoPago == EstadoPagoPedido.PAGADO -> HealthyStockGreen
@@ -498,7 +498,7 @@ fun PedidoDetalleScreen(
               val details = buildList {
                 if (item.codigo.isNotBlank()) add("Cód: ${item.codigo}")
                 add("${PriceParser.formatQuantity(item.cantidad)} ${item.unidad}")
-                item.precioUnitario?.let { add("× ${PriceParser.formatCurrency(it)}") }
+                item.precioUnitario?.let { add("× ${PriceParser.formatCurrency(it, pedido.simboloMoneda)}") }
               }.joinToString(" · ")
               Text(
                 text = details,
@@ -509,7 +509,7 @@ fun PedidoDetalleScreen(
                 val recCost = item.costoRealEfectivo
                 val recLine = buildString {
                   append("Recibido: ${PriceParser.formatQuantity(item.cantidadRecibida)} ${item.unidad}")
-                  recCost?.let { append(" × ${PriceParser.formatCurrency(it)}") }
+                  recCost?.let { append(" × ${PriceParser.formatCurrency(it, pedido.simboloMoneda)}") }
                   val qDiff = item.diferenciaCantidad
                   if (qDiff != null && kotlin.math.abs(qDiff) > 0.0001) {
                     val sign = if (qDiff > 0) "+" else ""
@@ -518,7 +518,7 @@ fun PedidoDetalleScreen(
                   val cDiff = item.diferenciaCostoUnitario
                   if (cDiff != null && kotlin.math.abs(cDiff) > 0.009) {
                     val sign = if (cDiff > 0) "+" else ""
-                    append(" · Costo $sign${PriceParser.formatCurrency(cDiff)}")
+                    append(" · Costo $sign${PriceParser.formatCurrency(cDiff, pedido.simboloMoneda)}")
                   }
                 }
                 val recColor = when {
@@ -537,7 +537,7 @@ fun PedidoDetalleScreen(
             Column(horizontalAlignment = Alignment.End) {
               item.subtotal?.let { sub ->
                 Text(
-                  text = PriceParser.formatCurrency(sub),
+                  text = PriceParser.formatCurrency(sub, pedido.simboloMoneda),
                   style = MaterialTheme.typography.titleSmall,
                   fontWeight = FontWeight.Bold,
                   color = MaterialTheme.colorScheme.primary,
@@ -546,7 +546,7 @@ fun PedidoDetalleScreen(
               item.subtotalRecibido?.let { recSub ->
                 if (item.subtotal == null || kotlin.math.abs(recSub - item.subtotal!!) > 0.009) {
                   Text(
-                    text = "Real: ${PriceParser.formatCurrency(recSub)}",
+                    text = "Real: ${PriceParser.formatCurrency(recSub, pedido.simboloMoneda)}",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = if ((item.diferenciaSubtotal ?: 0.0) > 0.009) ZeroStockRed else LowStockAmber,
@@ -558,7 +558,7 @@ fun PedidoDetalleScreen(
         }
       }
 
-      pedido.totalEstimado?.let { total ->
+      pedido.totalEfectivo?.let { total ->
         item {
           Card(
             shape = RoundedCornerShape(14.dp),
@@ -573,12 +573,12 @@ fun PedidoDetalleScreen(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
-                text = "Total estimado",
+                text = if (pedido.totalRecibido != null) "Total recibido real" else "Total estimado",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
               )
               Text(
-                text = PriceParser.formatCurrency(total),
+                text = PriceParser.formatCurrency(total, pedido.simboloMoneda),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -646,7 +646,8 @@ private fun PartialPaymentDialog(
   onDismiss: () -> Unit,
   onSave: (EstadoPagoPedido, Double, Long?) -> Unit,
 ) {
-  val total = pedido.totalEstimado ?: 0.0
+  val total = pedido.totalEfectivo ?: 0.0
+  val sym = pedido.simboloMoneda
   var montoText by remember {
     mutableStateOf(
       if (pedido.montoPagado > 0.0) PriceParser.formatQuantity(pedido.montoPagado) else ""
@@ -664,7 +665,7 @@ private fun PartialPaymentDialog(
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (total > 0.0) {
           Text(
-            text = "Total estimado del pedido: ${PriceParser.formatCurrency(total)}",
+            text = "${if (pedido.totalRecibido != null) "Total recibido real" else "Total estimado del pedido"}: ${PriceParser.formatCurrency(total, sym)}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -703,9 +704,9 @@ private fun PartialPaymentDialog(
     confirmButton = {
       Button(
         onClick = {
-          val monto = (PriceParser.parse(montoText) ?: 0.0).coerceAtLeast(0.0)
+          val monto = (PriceParser.parseDecimalInput(montoText) ?: 0.0).coerceAtLeast(0.0)
           val estado = when {
-            total > 0.0 && monto >= total -> EstadoPagoPedido.PAGADO
+            total > 0.0 && monto >= total - 0.005 -> EstadoPagoPedido.PAGADO
             monto > 0.0 -> EstadoPagoPedido.ABONADO
             else -> EstadoPagoPedido.PENDIENTE
           }

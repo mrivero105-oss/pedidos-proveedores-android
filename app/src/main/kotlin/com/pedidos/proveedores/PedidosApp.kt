@@ -18,11 +18,21 @@ import com.pedidos.proveedores.domain.parser.CatalogImporter
 import com.pedidos.proveedores.domain.parser.GeminiCatalogExtractor
 import com.pedidos.proveedores.domain.pricing.BcvRateClient
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import kotlinx.coroutines.sync.Mutex
 
 class AppContainer(app: Application) {
   private val dbHelper = PedidosDbHelper(app)
-  val repository: PedidosRepository = SqlitePedidosRepository(dbHelper, app.filesDir)
-  val backupManager: AppBackupManager = AppBackupManager(app, dbHelper)
+  private val dbMutex = Mutex()
+  val pricingSettingsStore: PricingSettingsStore = PricingSettingsStore(app)
+  val businessProfileStore: BusinessProfileStore = BusinessProfileStore(app)
+  val repository: PedidosRepository = SqlitePedidosRepository(dbHelper, app.filesDir, dbMutex)
+  val backupManager: AppBackupManager = AppBackupManager(
+    context = app,
+    dbHelper = dbHelper,
+    dbMutex = dbMutex,
+    businessProfileStore = businessProfileStore,
+    pricingSettingsStore = pricingSettingsStore,
+  )
   val aiSettingsStore: AiSettingsStore = AiSettingsStore(app)
   val geminiExtractor: GeminiCatalogExtractor = GeminiCatalogExtractor()
   val catalogImporter: CatalogImporter = CatalogImporter(app, geminiExtractor)
@@ -31,10 +41,8 @@ class AppContainer(app: Application) {
   val otaUpdater: OtaUpdater = OtaUpdater(app)
   val isaacPosSettingsStore: IsaacPosSettingsStore = IsaacPosSettingsStore(app)
   val isaacPosClient: IsaacPosClient = IsaacPosClient()
-  val pricingSettingsStore: PricingSettingsStore = PricingSettingsStore(app)
   val bcvRateClient: BcvRateClient = BcvRateClient()
   val themeSettingsStore: ThemeSettingsStore = ThemeSettingsStore(app)
-  val businessProfileStore: BusinessProfileStore = BusinessProfileStore(app)
 }
 
 class PedidosApp : Application() {

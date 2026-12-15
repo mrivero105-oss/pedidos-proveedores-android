@@ -123,7 +123,7 @@ class ProductImageSearcher(
     // Intenta primero la imagen principal y, si el sitio bloquea hotlink o falla, usa el thumbnail CDN confiable
     val urlsToTry = listOf(candidate.fullImageUrl, candidate.thumbnailUrl)
       .map { it.trim() }
-      .filter { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+      .filter { it.startsWith("https://", ignoreCase = true) }
       .distinct()
 
     var decoded: Bitmap? = null
@@ -189,7 +189,19 @@ class ProductImageSearcher(
       }
       val code = conn.responseCode
       if (code !in 200..299) return null
-      conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+      conn.inputStream.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+          val r = input.read(buf)
+          if (r == -1) break
+          total += r
+          if (total > MAX_TEXT_RESPONSE_BYTES) break
+          out.write(buf, 0, r)
+        }
+        out.toString(Charsets.UTF_8.name())
+      }
     } catch (_: Exception) {
       null
     } finally {
@@ -439,10 +451,12 @@ class ProductImageSearcher(
       return results
     }
 
+    private const val MAX_TEXT_RESPONSE_BYTES = 2 * 1024 * 1024
+
     private fun isUsableImageUrl(url: String): Boolean {
       if (url.isBlank()) return false
       val lower = url.lowercase()
-      return (lower.startsWith("https://") || lower.startsWith("http://")) && !lower.startsWith("data:")
+      return lower.startsWith("https://") && !lower.startsWith("data:")
     }
   }
 }

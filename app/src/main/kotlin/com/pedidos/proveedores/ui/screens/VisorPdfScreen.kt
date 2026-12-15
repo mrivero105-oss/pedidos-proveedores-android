@@ -83,12 +83,24 @@ fun VisorPdfScreen(
             require(total > 0) { "El PDF no tiene páginas." }
             val safeIndex = pageIndex.coerceIn(0, total - 1)
             renderer.openPage(safeIndex).use { page ->
-              val targetWidth = (page.width * 2).coerceIn(800, 2200)
-              val targetHeight = (page.height * (targetWidth.toFloat() / page.width)).toInt().coerceAtLeast(1)
+              val safeW = page.width.coerceAtLeast(1)
+              val safeH = page.height.coerceAtLeast(1)
+              val maxDim = 2000f
+              val scaleRatio = minOf(
+                (safeW * 2f).coerceIn(800f, maxDim) / safeW,
+                maxDim / safeH,
+              )
+              val targetWidth = (safeW * scaleRatio).toInt().coerceIn(1, 2000)
+              val targetHeight = (safeH * scaleRatio).toInt().coerceIn(1, 2000)
               val bmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-              bmp.eraseColor(AndroidColor.WHITE)
-              page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-              total to bmp
+              try {
+                bmp.eraseColor(AndroidColor.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                total to bmp
+              } catch (t: Throwable) {
+                bmp.recycle()
+                throw t
+              }
             }
           }
         }

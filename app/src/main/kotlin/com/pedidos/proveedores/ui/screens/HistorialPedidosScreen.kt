@@ -313,16 +313,17 @@ private fun PedidoHistoryCard(
           style = MaterialTheme.typography.bodyMedium,
         )
         Column(horizontalAlignment = Alignment.End) {
-          pedido.totalEstimado?.let { total ->
+          val sym = pedido.simboloMoneda
+          pedido.totalEfectivo?.let { total ->
             Text(
-              text = PriceParser.formatCurrency(total),
+              text = PriceParser.formatCurrency(total, sym),
               style = MaterialTheme.typography.titleSmall,
               fontWeight = FontWeight.Bold,
               color = MaterialTheme.colorScheme.primary,
             )
           }
           if (pedido.tieneRecepcionRegistrada && pedido.cantidadDiscrepanciasEntrega > 0) {
-            val realStr = pedido.totalRecibido?.let { " · Real ${PriceParser.formatCurrency(it)}" }.orEmpty()
+            val realStr = pedido.totalRecibido?.let { " · Real ${PriceParser.formatCurrency(it, sym)}" }.orEmpty()
             Text(
               text = "${pedido.cantidadDiscrepanciasEntrega} dif. entrega$realStr",
               style = MaterialTheme.typography.labelSmall,
@@ -332,7 +333,7 @@ private fun PedidoHistoryCard(
           }
           if (pedido.estado != PedidoEstado.BORRADOR && pedido.estadoPago == EstadoPagoPedido.ABONADO && pedido.saldoPendiente > 0.0) {
             Text(
-              text = "Resta ${PriceParser.formatCurrency(pedido.saldoPendiente)}",
+              text = "Resta ${PriceParser.formatCurrency(pedido.saldoPendiente, sym)}",
               style = MaterialTheme.typography.labelSmall,
               color = if (isOverdue) ZeroStockRed else LowStockAmber,
               fontWeight = FontWeight.SemiBold,

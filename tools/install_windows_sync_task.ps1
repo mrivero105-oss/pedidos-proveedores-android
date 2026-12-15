@@ -9,7 +9,8 @@
 #>
 param(
   [int]$IntervalMinutes = 15,
-  [string]$TaskName = "IsaacPOS_Sync_Supabase"
+  [string]$TaskName = "IsaacPOS_Sync_Supabase",
+  [switch]$Bidirectional
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,11 +31,19 @@ if (-not $pythonCmd) {
   $pythonCmd = (Get-Command python.exe -ErrorAction Stop)
 }
 
+$syncFlag = "--push-rest"
+if ($Bidirectional) {
+  $syncFlag = "--bidirectional"
+} elseif (Test-Path $envPath) {
+  $hasLocalPg = Select-String -Path $envPath -Pattern '^\s*LOCAL_PG_DB\s*=\s*\S+' -Quiet
+  if ($hasLocalPg) { $syncFlag = "--bidirectional" }
+}
+
 $registered = $false
 try {
   $action = New-ScheduledTaskAction `
     -Execute $pythonCmd.Source `
-    -Argument "`"$scriptPath`" --push-rest" `
+    -Argument "`"$scriptPath`" $syncFlag" `
     -WorkingDirectory $toolsDir
 
   $trigger = New-ScheduledTaskTrigger `
@@ -69,13 +78,13 @@ try {
 }
 
 if (-not $registered) {
-  $taskCmd = "`"$($pythonCmd.Source)`" `"$scriptPath`" --push-rest"
+  $taskCmd = "`"$($pythonCmd.Source)`" `"$scriptPath`" $syncFlag"
   & schtasks.exe /Create /F /SC MINUTE /MO $IntervalMinutes /TN $TaskName /TR $taskCmd | Out-Null
   if ($LASTEXITCODE -ne 0) {
     throw "No se pudo registrar la tarea programada con schtasks.exe (código $LASTEXITCODE)."
   }
 }
 
-Write-Host "Tarea programada '$TaskName' registrada correctamente (cada $IntervalMinutes min)." -ForegroundColor Green
+Write-Host "Tarea programada '$TaskName' registrada correctamente (cada $IntervalMinutes min, modo $syncFlag)." -ForegroundColor Green
 Write-Host "Ejecutable: $($pythonCmd.Source)"
 Write-Host "Log de ejecuciones: $(Join-Path $toolsDir 'logs\sync.log')"

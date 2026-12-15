@@ -72,6 +72,7 @@ import com.pedidos.proveedores.domain.model.ProveedorResumen
 import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.IsaacPosSyncUiState
 import com.pedidos.proveedores.ui.components.ProveedorFormDialog
+import com.pedidos.proveedores.ui.theme.HealthyStockGreen
 import com.pedidos.proveedores.ui.theme.LowStockAmber
 import com.pedidos.proveedores.ui.theme.providerAvatarColor
 import com.pedidos.proveedores.ui.theme.providerInitials
@@ -386,6 +387,13 @@ fun IsaacPosSyncScreen(
                 text = summaryParts,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            is IsaacPosSyncUiState.TestSuccess -> {
+              Text(
+                text = syncState.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = HealthyStockGreen,
               )
             }
             is IsaacPosSyncUiState.Error -> {
@@ -713,9 +721,15 @@ fun IsaacPosSyncScreen(
   }
 
   if (showConfigDialog) {
+    val feedbackInfo = when (syncState) {
+      is IsaacPosSyncUiState.TestSuccess -> syncState.message to false
+      is IsaacPosSyncUiState.Error -> syncState.message to true
+      else -> null
+    }
     IsaacPosConfigDialog(
       currentSettings = settings,
-      testFeedback = (syncState as? IsaacPosSyncUiState.Error)?.message,
+      testFeedback = feedbackInfo?.first,
+      testFeedbackIsError = feedbackInfo?.second ?: false,
       onTest = onTestConnection,
       onSave = { url, key, low ->
         onSaveSettings(url, key, low)
@@ -851,6 +865,7 @@ fun StockPosBadge(stock: Double, isLow: Boolean) {
 private fun IsaacPosConfigDialog(
   currentSettings: IsaacPosSettings,
   testFeedback: String?,
+  testFeedbackIsError: Boolean = false,
   onTest: (url: String, apiKey: String) -> Unit,
   onSave: (url: String, apiKey: String, lowStock: Double) -> Unit,
   onDismiss: () -> Unit,
@@ -914,7 +929,7 @@ private fun IsaacPosConfigDialog(
           Text(
             text = testFeedback,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary,
+            color = if (testFeedbackIsError) MaterialTheme.colorScheme.error else HealthyStockGreen,
           )
         }
       }
@@ -922,7 +937,7 @@ private fun IsaacPosConfigDialog(
     confirmButton = {
       Button(
         onClick = {
-          val threshold = PriceParser.parse(lowStockText) ?: 5.0
+          val threshold = PriceParser.parseDecimalInput(lowStockText) ?: 5.0
           onSave(url, apiKey, threshold)
         },
         enabled = url.isNotBlank(),

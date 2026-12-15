@@ -360,7 +360,7 @@ def build_normalized_dataset(
 
     for s in raw_suppliers:
         s_comp = s.get("companyId")
-        if company_id and s_comp not in (company_id, None, ""):
+        if company_id and str(s_comp if s_comp is not None else "") not in (company_id, ""):
             continue
         raw_name = clean_text(s.get("name"))
         if not raw_name:
@@ -681,7 +681,10 @@ def supabase_rest_request(
     prefer: str | None = None,
     extra_headers: dict[str, str] | None = None,
 ) -> Any:
-    url = f"{base_url.rstrip('/')}/rest/v1/{path.lstrip('/')}"
+    clean_base = base_url.strip().rstrip("/")
+    if not clean_base.lower().startswith("https://"):
+        raise RuntimeError(f"SUPABASE_URL debe usar HTTPS (valor recibido inválido): {clean_base[:60]}")
+    url = f"{clean_base}/rest/v1/{path.lstrip('/')}"
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("apikey", service_key)
@@ -702,6 +705,30 @@ def supabase_rest_request(
     except urllib.error.HTTPError as err:
         err_body = err.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Error HTTP {err.code} en {path}: {err_body[:400]}") from err
+
+
+def fetch_all_rest_pages(
+    base_url: str,
+    service_key: str,
+    path: str,
+    page_size: int = 1000,
+    max_rows: int = 100_000,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    offset = 0
+    while offset < max_rows:
+        page = supabase_rest_request(
+            base_url,
+            service_key,
+            "GET",
+            path,
+            extra_headers={"Range-Unit": "items", "Range": f"{offset}-{offset + page_size - 1}"},
+        ) or []
+        rows.extend(page)
+        if len(page) < page_size:
+            break
+        offset += page_size
+    return rows
 
 
 def push_via_rest(
@@ -744,13 +771,12 @@ def push_via_rest(
         )
     log_line(f"OK cloud_productos: {len(products)} productos sincronizados.", log_file)
 
-    # 2. Proveedores no destructivos (nunca borra proveedores manuales ni pisa teléfono/notas existentes con vacío)
-    existing_provs = supabase_rest_request(
+    # 2. Proveedores no destructivos (paginado con orden determinista; nunca borra proveedores manuales ni pisa teléfono/notas existentes con vacío)
+    existing_provs = fetch_all_rest_pages(
         supabase_url,
         service_key,
-        "GET",
-        "cloud_proveedores?select=id,nombre,telefono_whatsapp,notas,activo",
-    ) or []
+        "cloud_proveedores?select=id,nombre,telefono_whatsapp,notas,activo&order=id.asc",
+    )
     prov_by_lower = {clean_text(r["nombre"]).lower(): r for r in existing_provs}
     cloud_sup_id_by_lower: dict[str, int] = {k: int(v["id"]) for k, v in prov_by_lower.items()}
 
@@ -796,21 +822,12 @@ def push_via_rest(
     log_line(f"OK cloud_proveedores: {len(suppliers)} proveedores consolidados sincronizados.", log_file)
 
     # 3. Fusión no destructiva de cloud_producto_proveedor:
-    #    leer los vínculos existentes para respetar asignaciones manuales a otro proveedor
-    existing_rels: list[dict[str, Any]] = []
-    offset = 0
-    while offset < 25_000:
-        page = supabase_rest_request(
-            supabase_url,
-            service_key,
-            "GET",
-            "cloud_producto_proveedor?select=producto_id,proveedor_id",
-            extra_headers={"Range-Unit": "items", "Range": f"{offset}-{offset + 999}"},
-        ) or []
-        existing_rels.extend(page)
-        if len(page) < 1000:
-            break
-        offset += 1000
+    #    leer los vínculos existentes (orden determinista) para respetar asignaciones manuales a otro proveedor
+    existing_rels = fetch_all_rest_pages(
+        supabase_url,
+        service_key,
+        "cloud_producto_proveedor?select=producto_id,proveedor_id&order=producto_id.asc,proveedor_id.asc",
+    )
 
     existing_prov_ids_by_prod: dict[str, set[int]] = {}
     for r in existing_rels:
@@ -865,27 +882,17 @@ def fetch_supabase_provider_assignments() -> tuple[list[dict[str, Any]], list[di
             "Para bajar asignaciones desde Supabase configura SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY en tools/.env."
         )
 
-    provs = supabase_rest_request(
+    provs = fetch_all_rest_pages(
         supabase_url,
         service_key,
-        "GET",
-        "cloud_proveedores?select=id,nombre,telefono_whatsapp,notas,activo&activo=eq.true",
-    ) or []
+        "cloud_proveedores?select=id,nombre,telefono_whatsapp,notas,activo&activo=eq.true&order=id.asc",
+    )
 
-    rels: list[dict[str, Any]] = []
-    offset = 0
-    while offset < 25_000:
-        page = supabase_rest_request(
-            supabase_url,
-            service_key,
-            "GET",
-            "cloud_producto_proveedor?select=producto_id,proveedor_id,es_principal",
-            extra_headers={"Range-Unit": "items", "Range": f"{offset}-{offset + 999}"},
-        ) or []
-        rels.extend(page)
-        if len(page) < 1000:
-            break
-        offset += 1000
+    rels = fetch_all_rest_pages(
+        supabase_url,
+        service_key,
+        "cloud_producto_proveedor?select=producto_id,proveedor_id,es_principal&order=producto_id.asc,proveedor_id.asc",
+    )
     return provs, rels
 
 
@@ -1037,13 +1044,15 @@ SELECT json_build_object(
             )
 
     # Productos cuyo supplierId local cambiará o pasará de NULL a un proveedor real
-    updates_preview: list[tuple[str, str]] = []
+    # Guardamos (pid, target_local_sup_id_or_None, canon_name) para resolver por ID real cuando
+    # el proveedor ya existe localmente (incluso bajo alias como SERVICPAN) y evitar UPDATE de 0 filas.
+    updates_preview: list[tuple[str, str | None, str]] = []
     for pid, prov in desired_prov_by_prod.items():
         canon = canonical_supplier_name(clean_text(prov.get("nombre")))
         target_local_sup_id = local_sup_id_by_lower.get(canon.lower())
         current_sup_id = local_prod_sup.get(pid)
         if target_local_sup_id is None or current_sup_id != target_local_sup_id:
-            updates_preview.append((pid, canon))
+            updates_preview.append((pid, target_local_sup_id, canon))
 
     log_line(
         f"Pull Supabase -> Isaac POS local: {len(suppliers_to_create)} proveedor(es) nuevos, "
@@ -1104,15 +1113,25 @@ SELECT json_build_object(
     prod_comp_filter = f' AND p."companyId" = {comp_expr}' if ("companyId" in prod_cols and company_id) else ""
     sup_comp_filter = f' AND s."companyId" = {comp_expr}' if ("companyId" in sup_cols_info and company_id) else ""
 
-    for pid, sup_name in updates_preview:
-        sql_stmts.append(
-            f'UPDATE public."Products" p '
-            f'SET "supplierId" = s."id"{set_updated_clause} '
-            f'FROM public."Suppliers" s '
-            f'WHERE p."id"::text = {sql_str(pid)}{prod_comp_filter} '
-            f'AND lower(btrim(s."name")) = lower({sql_str(sup_name)}){sup_comp_filter} '
-            f'AND (p."supplierId" IS DISTINCT FROM s."id");'
-        )
+    for pid, target_local_sup_id, sup_name in updates_preview:
+        if target_local_sup_id is not None:
+            sql_stmts.append(
+                f'UPDATE public."Products" p '
+                f'SET "supplierId" = s."id"{set_updated_clause} '
+                f'FROM public."Suppliers" s '
+                f'WHERE p."id"::text = {sql_str(pid)}{prod_comp_filter} '
+                f'AND s."id"::text = {sql_str(target_local_sup_id)}{sup_comp_filter} '
+                f'AND (p."supplierId" IS DISTINCT FROM s."id");'
+            )
+        else:
+            sql_stmts.append(
+                f'UPDATE public."Products" p '
+                f'SET "supplierId" = s."id"{set_updated_clause} '
+                f'FROM public."Suppliers" s '
+                f'WHERE p."id"::text = {sql_str(pid)}{prod_comp_filter} '
+                f'AND lower(btrim(s."name")) = lower({sql_str(sup_name)}){sup_comp_filter} '
+                f'AND (p."supplierId" IS DISTINCT FROM s."id");'
+            )
 
     sql_stmts.append("COMMIT;")
     run_local_psql("\n".join(sql_stmts))
