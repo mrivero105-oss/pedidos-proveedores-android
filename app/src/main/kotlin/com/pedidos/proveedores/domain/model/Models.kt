@@ -118,12 +118,31 @@ data class Proveedor(
   }
 }
 
+enum class StockAlertLevel(val etiqueta: String) {
+  AGOTADO("Agotado"),
+  POR_AGOTARSE("Por agotarse"),
+  SALUDABLE("Con stock"),
+}
+
+fun classifyStockAlert(
+  stock: Double?,
+  minStock: Double? = null,
+  globalThreshold: Double = 5.0,
+): StockAlertLevel? {
+  if (stock == null) return null
+  if (stock <= 0.0) return StockAlertLevel.AGOTADO
+  val effectiveMin = maxOf(globalThreshold, minStock ?: globalThreshold)
+  return if (stock <= effectiveMin) StockAlertLevel.POR_AGOTARSE else StockAlertLevel.SALUDABLE
+}
+
 data class ProveedorResumen(
   val proveedor: Proveedor,
   val cantidadProductos: Int,
   val cantidadCatalogos: Int,
   val ultimoCatalogoEn: Long?,
   val productosBajoStock: Int = 0,
+  val productosAgotados: Int = 0,
+  val productosPorAgotarse: Int = 0,
   val pedidosPendientesPago: Int = 0,
   val montoPendientePago: Double = 0.0,
   val tienePagosVencidos: Boolean = false,

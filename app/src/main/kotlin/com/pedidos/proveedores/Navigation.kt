@@ -21,6 +21,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,6 +33,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
@@ -45,6 +49,7 @@ import com.pedidos.proveedores.domain.pricing.PricingIntelligenceEngine
 import com.pedidos.proveedores.domain.whatsapp.WhatsAppOrderFormatter
 import com.pedidos.proveedores.domain.whatsapp.WhatsAppSender
 import com.pedidos.proveedores.ui.AppViewModel
+import com.pedidos.proveedores.ui.IsaacPosSyncUiState
 import com.pedidos.proveedores.ui.OtaUiState
 import com.pedidos.proveedores.ui.components.AiSettingsDialog
 import com.pedidos.proveedores.ui.components.BackupRestoreDialog
@@ -52,6 +57,7 @@ import com.pedidos.proveedores.ui.components.BusinessProfileDialog
 import com.pedidos.proveedores.ui.components.OtaUpdateDialog
 import com.pedidos.proveedores.ui.components.SharedProviderPickerDialog
 import com.pedidos.proveedores.ui.components.WhatsAppPreviewDialog
+import com.pedidos.proveedores.ui.screens.AlertasStockScreen
 import com.pedidos.proveedores.ui.screens.ConciliarCatalogoScreen
 import com.pedidos.proveedores.ui.screens.HistorialPedidosScreen
 import com.pedidos.proveedores.ui.screens.ImportarCatalogoScreen
@@ -106,6 +112,22 @@ fun MainNavigation(
   val backupStatusMessage by viewModel.backupStatusMessage.collectAsState()
   val businessProfile by viewModel.businessProfile.collectAsState()
   val extractingProviderLogo by viewModel.extractingProviderLogo.collectAsState()
+  val lifecycleOwner = LocalLifecycleOwner.current
+
+  // Auto-sincronización silenciosa con Isaac POS cada vez que vuelves a la app (si pasaron >= 5 min)
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        viewModel.syncIsaacPosIfStale()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  val posMinStockById = remember(isaacPosProductos) {
+    isaacPosProductos.associate { it.productoId to it.stockMinimo }
+  }
 
   val pricingSummary = remember(
     proveedores,
@@ -222,6 +244,8 @@ fun MainNavigation(
                   aiConfigured = aiSettings.isConfigured,
                   isaacPosSyncedCount = isaacPosProductos.size,
                   isaacPosWithStockCount = isaacPosProductos.count { it.stockActual > 0.0 },
+                  isaacPosLastSyncMillis = isaacPosSettings.lastSyncMillis,
+                  isaacPosSyncError = (isaacPosState as? IsaacPosSyncUiState.Error)?.message,
                   otaAvailableTag = otaAvailableTag,
                   themeMode = themeMode,
                   onCycleTheme = onCycleTheme,
@@ -235,6 +259,7 @@ fun MainNavigation(
                     showBackupDialog = true
                   },
                   onOpenIsaacPos = { backStack.add(IsaacPosSyncRoute) },
+                  onOpenStockAlerts = { onlyOut -> backStack.add(AlertasStockRoute(onlyOutOfStock = onlyOut)) },
                   onOpenPendingPayments = {
                     openPendingPaymentsTrigger++
                     selectedTab = TAB_HISTORIAL
@@ -289,6 +314,7 @@ fun MainNavigation(
                     draft = orderDraft,
                     currentPedidoPreview = previewPedido,
                     lowStockThreshold = isaacPosSettings.lowStockThreshold,
+                    posMinStockById = posMinStockById,
                     onSelectProveedor = { viewModel.startOrderForProveedor(it) },
                     onIncrementProduct = { viewModel.incrementProduct(it) },
                     onDecrementProduct = { viewModel.decrementProduct(it) },
@@ -315,7 +341,8 @@ fun MainNavigation(
                       }
                     },
                     onGoToProveedores = { selectedTab = TAB_PROVEEDORES },
-                    onPrefillLowStock = { viewModel.prefillLowStockForCurrentProveedor() },
+                    onPrefillLowStock = { viewModel.prefillLowStockForCurrentProveedor(onlyOutOfStock = false) },
+                    onPrefillOutOfStock = { viewModel.prefillLowStockForCurrentProveedor(onlyOutOfStock = true) },
                     onPrefillHabitual = { viewModel.prefillHabitualOrderForCurrentProveedor() },
                     onSearchProductsFts = { q, provId -> viewModel.searchProductsFts(query = q, proveedorId = provId, limit = 120) },
                     modifier = Modifier.padding(homePadding),
@@ -369,6 +396,8 @@ fun MainNavigation(
                 viewModel.updateCatalogPricingConfig(catId, moneda, tasaFija, modoIva, ivaPct)
               },
               globalRateBs = pricingSettings.tasaBsPorUsd,
+              lowStockThreshold = isaacPosSettings.lowStockThreshold,
+              posMinStockById = posMinStockById,
               batchImageSearch = batchImageSearch,
               onSaveProducto = { prod, photoUri -> viewModel.saveProducto(prod, photoUri) },
               onDeleteProducto = { viewModel.deleteProducto(it) },
@@ -512,6 +541,31 @@ fun MainNavigation(
               },
               onCreateProveedorAndAssign = { prov, items, syncRemote ->
                 viewModel.createProveedorAndAssignIsaacPos(prov, items, syncToServer = syncRemote)
+              },
+            )
+          }
+
+          entry<AlertasStockRoute> { route ->
+            AlertasStockScreen(
+              proveedores = proveedores,
+              productos = productos,
+              posProducts = isaacPosProductos,
+              settings = isaacPosSettings,
+              syncState = isaacPosState,
+              initialOnlyOutOfStock = route.onlyOutOfStock,
+              onBack = { backStack.removeLastOrNull() },
+              onSyncNow = { viewModel.syncIsaacPosNow(silent = false) },
+              onOpenIsaacPosConfig = { backStack.add(IsaacPosSyncRoute) },
+              onOrderProviderAlerts = { provId, onlyOut ->
+                viewModel.prefillStockAlertsForProveedor(provId, onlyOutOfStock = onlyOut)
+                selectedTab = TAB_NUEVO_PEDIDO
+                while (backStack.size > 1) {
+                  backStack.removeLastOrNull()
+                }
+              },
+              onAddSingleProductToOrder = { prod ->
+                viewModel.incrementProduct(prod)
+                viewModel.showMessage("Agregado \"${prod.nombre}\" al pedido")
               },
             )
           }

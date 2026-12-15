@@ -347,6 +347,15 @@ class AppViewModel(
     }
   }
 
+  fun syncIsaacPosIfStale(minIntervalMs: Long = FOREGROUND_SYNC_INTERVAL_MS) {
+    val cfg = isaacPosSettingsStore.settings.value
+    if (!cfg.isConfigured) return
+    val elapsedMs = cfg.lastSyncMillis?.let { System.currentTimeMillis() - it } ?: Long.MAX_VALUE
+    if (elapsedMs >= minIntervalMs) {
+      syncIsaacPosNow(silent = true)
+    }
+  }
+
   fun syncIsaacPosNow(silent: Boolean = false) {
     val cfg = isaacPosSettingsStore.settings.value
     if (!cfg.isConfigured) {
@@ -1718,38 +1727,60 @@ class AppViewModel(
     }
   }
 
-  fun prefillLowStockForCurrentProveedor() {
+  fun prefillLowStockForCurrentProveedor(onlyOutOfStock: Boolean = false) {
     val draft = _orderDraft.value
     val provId = draft.proveedorId ?: proveedoresResumen.value.firstOrNull()?.proveedor?.id ?: return
+    prefillStockAlertsForProveedor(proveedorId = provId, onlyOutOfStock = onlyOutOfStock)
+  }
+
+  fun prefillStockAlertsForProveedor(
+    proveedorId: Long,
+    onlyOutOfStock: Boolean = false,
+  ) {
     val threshold = isaacPosSettingsStore.settings.value.lowStockThreshold
     val posById = isaacPosProductos.value.associateBy { it.productoId }
-    val lowStockProducts = productos.value.filter { prod ->
+    val matchingProducts = productos.value.filter { prod ->
+      if (prod.proveedorId != proveedorId) return@filter false
       val stock = prod.stockPos ?: return@filter false
       val minPos = prod.isaacPosId?.let { posById[it]?.stockMinimo } ?: threshold
-      prod.proveedorId == provId && stock <= maxOf(threshold, minPos)
+      if (onlyOutOfStock) {
+        stock <= 0.0
+      } else {
+        stock <= maxOf(threshold, minPos)
+      }
     }
-    if (lowStockProducts.isEmpty()) {
-      showMessage("Este proveedor no tiene productos en bajo stock (≤ ${threshold.toInt()})")
+    if (matchingProducts.isEmpty()) {
+      val label = if (onlyOutOfStock) "productos agotados (stock 0)" else "productos agotados o por agotarse (≤ ${threshold.toInt()})"
+      showMessage("Este proveedor no tiene $label")
       return
     }
     var addedCount = 0
     updateOrderDraft { current ->
-      val updatedMap = current.quantitiesByProductId.toMutableMap()
-      for (prod in lowStockProducts) {
-        if ((updatedMap[prod.id] ?: 0.0) <= 0.0) {
-          updatedMap[prod.id] = 1.0
+      val baseMap = if (current.proveedorId == proveedorId && current.editingPedidoId == null) {
+        current.quantitiesByProductId.toMutableMap()
+      } else {
+        mutableMapOf()
+      }
+      for (prod in matchingProducts) {
+        if ((baseMap[prod.id] ?: 0.0) <= 0.0) {
+          baseMap[prod.id] = 1.0
           addedCount++
         }
       }
-      current.copy(
-        proveedorId = provId,
-        quantitiesByProductId = updatedMap,
-      )
+      if (current.proveedorId == proveedorId && current.editingPedidoId == null) {
+        current.copy(quantitiesByProductId = baseMap)
+      } else {
+        OrderDraftState(
+          proveedorId = proveedorId,
+          quantitiesByProductId = baseMap,
+        )
+      }
     }
     if (addedCount > 0) {
-      showMessage("$addedCount producto(s) en bajo stock agregados con cantidad 1")
+      val tipo = if (onlyOutOfStock) "agotado(s)" else "agotado(s) / por agotarse"
+      showMessage("$addedCount producto(s) $tipo agregados al pedido")
     } else {
-      showMessage("Todos los productos en bajo stock ya estaban en el pedido")
+      showMessage("Todos esos productos ya estaban en el pedido")
     }
   }
 
@@ -1936,6 +1967,7 @@ class AppViewModel(
 
   companion object {
     private const val AUTO_SYNC_INTERVAL_MS = 15L * 60L * 1000L
+    private const val FOREGROUND_SYNC_INTERVAL_MS = 5L * 60L * 1000L
     private const val BCV_AUTO_REFRESH_MS = 12L * 60L * 60L * 1000L
 
     fun factory(

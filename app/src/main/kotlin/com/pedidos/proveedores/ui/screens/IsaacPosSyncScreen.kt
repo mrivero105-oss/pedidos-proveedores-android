@@ -831,14 +831,14 @@ fun IsaacPosSyncScreen(
 
 @Composable
 fun StockPosBadge(stock: Double, isLow: Boolean) {
-  val (bg, fg) = when {
-    stock <= 0.0 -> Color(0xFFDC2626).copy(alpha = 0.14f) to Color(0xFFDC2626)
-    isLow -> Color(0xFFD97706).copy(alpha = 0.16f) to Color(0xFFB45309)
-    else -> Color(0xFF16A34A).copy(alpha = 0.14f) to Color(0xFF15803D)
+  val (bg, fg, label) = when {
+    stock <= 0.0 -> Triple(Color(0xFFDC2626).copy(alpha = 0.14f), Color(0xFFDC2626), "AGOTADO")
+    isLow -> Triple(Color(0xFFD97706).copy(alpha = 0.16f), Color(0xFFB45309), "Por agotarse: ${PriceParser.formatQuantity(stock)}")
+    else -> Triple(Color(0xFF16A34A).copy(alpha = 0.14f), Color(0xFF15803D), "Stock ${PriceParser.formatQuantity(stock)}")
   }
   Surface(color = bg, shape = RoundedCornerShape(8.dp)) {
     Text(
-      text = "Stock ${PriceParser.formatQuantity(stock)}",
+      text = label,
       style = MaterialTheme.typography.labelSmall,
       fontWeight = FontWeight.Bold,
       color = fg,

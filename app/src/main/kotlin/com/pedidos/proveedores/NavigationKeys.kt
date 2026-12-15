@@ -12,4 +12,5 @@ import kotlinx.serialization.Serializable
 @Serializable data class PedidoDetalleRoute(val pedidoId: Long) : NavKey
 @Serializable data class RecepcionPedidoRoute(val pedidoId: Long) : NavKey
 @Serializable data object IsaacPosSyncRoute : NavKey
+@Serializable data class AlertasStockRoute(val onlyOutOfStock: Boolean = false) : NavKey
 @Serializable data class ConciliarCatalogoRoute(val proveedorId: Long) : NavKey

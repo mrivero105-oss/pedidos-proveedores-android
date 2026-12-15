@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LightMode
@@ -90,6 +91,8 @@ fun ProveedoresScreen(
   aiConfigured: Boolean,
   isaacPosSyncedCount: Int,
   isaacPosWithStockCount: Int = 0,
+  isaacPosLastSyncMillis: Long? = null,
+  isaacPosSyncError: String? = null,
   otaAvailableTag: String?,
   themeMode: AppThemeMode = AppThemeMode.SYSTEM,
   onCycleTheme: () -> Unit = {},
@@ -97,6 +100,7 @@ fun ProveedoresScreen(
   onOpenOtaDialog: () -> Unit,
   onOpenBackupDialog: () -> Unit = {},
   onOpenIsaacPos: () -> Unit,
+  onOpenStockAlerts: (onlyOutOfStock: Boolean) -> Unit = {},
   onOpenPendingPayments: () -> Unit = {},
   onSearchProductsFts: suspend (String) -> List<Producto> = { emptyList() },
   onSaveProveedor: (Proveedor) -> Unit,
@@ -141,7 +145,9 @@ fun ProveedoresScreen(
   }
 
   val totalProductosCatalogos = remember(proveedores) { proveedores.sumOf { it.cantidadProductos } }
-  val totalBajoStock = remember(proveedores) { proveedores.sumOf { it.productosBajoStock } }
+  val totalAgotados = remember(proveedores) { proveedores.sumOf { it.productosAgotados } }
+  val totalPorAgotarse = remember(proveedores) { proveedores.sumOf { it.productosPorAgotarse } }
+  val totalBajoStock = totalAgotados + totalPorAgotarse
 
   val filtered = remember(proveedores, searchQuery) {
     if (searchQuery.isBlank()) proveedores
@@ -332,11 +338,14 @@ fun ProveedoresScreen(
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
-                  text = if (isaacPosSyncedCount > 0) "Isaac POS · $isaacPosSyncedCount prod. ($isaacPosWithStockCount c/stock)"
-                  else "Conectar proveedores Isaac POS",
+                  text = when {
+                    !isaacPosSyncError.isNullOrBlank() -> "Isaac POS · Error de conexión (revisar)"
+                    isaacPosSyncedCount > 0 -> "Isaac POS · ${formatSyncFreshness(isaacPosLastSyncMillis)} · $isaacPosSyncedCount prod."
+                    else -> "Conectar con Isaac POS (stock en vivo)"
+                  },
                   style = MaterialTheme.typography.labelMedium,
                   fontWeight = FontWeight.SemiBold,
-                  color = Color.White,
+                  color = if (!isaacPosSyncError.isNullOrBlank()) Color(0xFFFCA5A5) else Color.White,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
@@ -366,16 +375,75 @@ fun ProveedoresScreen(
                 modifier = Modifier.weight(1f),
               )
               HeroKpiBox(
-                value = totalProductosCatalogos.toString(),
-                label = "Productos",
-                accent = Color(0xFF67E8F9),
-                modifier = Modifier.weight(1f),
+                value = totalAgotados.toString(),
+                label = "Agotados",
+                accent = if (totalAgotados > 0) Color(0xFFFCA5A5) else Color(0xFF6EE7B7),
+                modifier = Modifier
+                  .weight(1f)
+                  .clickable { onOpenStockAlerts(true) },
               )
               HeroKpiBox(
-                value = totalBajoStock.toString(),
-                label = "Bajo stock",
-                accent = if (totalBajoStock > 0) Color(0xFFFDE047) else Color(0xFF6EE7B7),
-                modifier = Modifier.weight(1f),
+                value = totalPorAgotarse.toString(),
+                label = "Por agotarse",
+                accent = if (totalPorAgotarse > 0) Color(0xFFFDE047) else Color(0xFF6EE7B7),
+                modifier = Modifier
+                  .weight(1f)
+                  .clickable { onOpenStockAlerts(false) },
+              )
+            }
+          }
+        }
+      }
+
+      if (totalBajoStock > 0 && searchQuery.isBlank()) {
+        item(key = "stock_alerts_banner") {
+          val alertColor = if (totalAgotados > 0) ZeroStockRed else LowStockAmber
+          Surface(
+            color = alertColor.copy(alpha = 0.11f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, alertColor.copy(alpha = 0.35f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onOpenStockAlerts(false) },
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(
+                  imageVector = if (totalAgotados > 0) Icons.Rounded.ErrorOutline else Icons.Rounded.WarningAmber,
+                  contentDescription = null,
+                  tint = alertColor,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(7.dp))
+                Column {
+                  val headline = buildList {
+                    if (totalAgotados > 0) add("$totalAgotados agotado(s)")
+                    if (totalPorAgotarse > 0) add("$totalPorAgotarse por agotarse")
+                  }.joinToString(" · ")
+                  Text(
+                    text = headline,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = alertColor,
+                  )
+                  Text(
+                    text = "Detectado en Isaac POS · toca para reponer",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+              Text(
+                text = "Ver",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = alertColor,
               )
             }
           }
@@ -793,10 +861,18 @@ private fun ProveedorCard(
               bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
             )
           }
-          if (resumen.productosBajoStock > 0) {
+          if (resumen.productosAgotados > 0) {
+            StatPill(
+              icon = Icons.Rounded.ErrorOutline,
+              text = "${resumen.productosAgotados} agot.",
+              tint = ZeroStockRed,
+              bg = ZeroStockRed.copy(alpha = 0.14f),
+            )
+          }
+          if (resumen.productosPorAgotarse > 0) {
             StatPill(
               icon = Icons.Rounded.WarningAmber,
-              text = "${resumen.productosBajoStock} bajo",
+              text = "${resumen.productosPorAgotarse} bajo",
               tint = LowStockAmber,
               bg = LowStockAmber.copy(alpha = 0.14f),
             )

@@ -304,6 +304,13 @@ def find_latest_backup(backup_dir: Path) -> Path:
     for pattern in ("master_snapshot_*.zip", "backup_pg_*.sql"):
         candidates.extend(backup_dir.glob(pattern))
     if not candidates:
+        encrypted = list(backup_dir.glob("*.enc"))
+        if encrypted:
+            raise FileNotFoundError(
+                f"Los respaldos en {backup_dir} están cifrados (.enc) y no se leen directamente. "
+                "Configura LOCAL_PG_DB, LOCAL_PG_USER y LOCAL_PG_PASSWORD en tools/.env "
+                "(ejecuta tools\\Configurar_Sync_IsaacPOS.bat) para leer en vivo desde PostgreSQL 16 local."
+            )
         raise FileNotFoundError(f"No se encontraron respaldos master_snapshot_*.zip ni backup_pg_*.sql en {backup_dir}")
     candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     return candidates[0]
@@ -1201,4 +1208,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        default_log = Path(__file__).resolve().parent / "logs" / "sync.log"
+        log_line(f"ERROR: {exc}", default_log)
+        raise

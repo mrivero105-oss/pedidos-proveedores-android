@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.ShoppingCartCheckout
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -48,6 +50,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -80,6 +83,8 @@ import com.pedidos.proveedores.domain.model.ModoIvaCatalogo
 import com.pedidos.proveedores.domain.model.MonedaCatalogo
 import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.Proveedor
+import com.pedidos.proveedores.domain.model.StockAlertLevel
+import com.pedidos.proveedores.domain.model.classifyStockAlert
 import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.BatchImageSearchState
 import com.pedidos.proveedores.ui.components.CatalogoPricingDialog
@@ -92,8 +97,10 @@ import com.pedidos.proveedores.ui.components.ProveedorLogoAvatar
 import com.pedidos.proveedores.ui.theme.CsvBadgeColor
 import com.pedidos.proveedores.ui.theme.ExcelBadgeColor
 import com.pedidos.proveedores.ui.theme.ImageBadgeColor
+import com.pedidos.proveedores.ui.theme.LowStockAmber
 import com.pedidos.proveedores.ui.theme.PdfBadgeColor
 import com.pedidos.proveedores.ui.theme.WhatsAppGreen
+import com.pedidos.proveedores.ui.theme.ZeroStockRed
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -116,6 +123,8 @@ fun ProveedorDetalleScreen(
   onDeleteCatalogo: (catalogoId: Long, eliminarProductos: Boolean) -> Unit,
   onUpdateCatalogoPricing: (Long, MonedaCatalogo, Double?, ModoIvaCatalogo, Double) -> Unit = { _, _, _, _, _ -> },
   globalRateBs: Double = 0.0,
+  lowStockThreshold: Double = 5.0,
+  posMinStockById: Map<String, Double> = emptyMap(),
   batchImageSearch: BatchImageSearchState = BatchImageSearchState(),
   onSaveProducto: (Producto, Uri?) -> Unit,
   onDeleteProducto: (Long) -> Unit,
@@ -141,6 +150,7 @@ fun ProveedorDetalleScreen(
   }
 
   var searchQuery by remember { mutableStateOf("") }
+  var stockAlertFilter by remember { mutableStateOf<StockAlertLevel?>(null) }
   var showEditProveedor by remember { mutableStateOf(false) }
   var showDeleteProveedorConfirm by remember { mutableStateOf(false) }
   var showAddProducto by remember { mutableStateOf(false) }
@@ -192,9 +202,22 @@ fun ProveedorDetalleScreen(
     }
   }
 
-  val filteredProducts = remember(productos, searchQuery, ftsFiltered) {
+  val agotadosCount = remember(productos, posMinStockById, lowStockThreshold) {
+    productos.count {
+      val minPos = it.isaacPosId?.let { id -> posMinStockById[id] }
+      classifyStockAlert(it.stockPos, minPos, lowStockThreshold) == StockAlertLevel.AGOTADO
+    }
+  }
+  val porAgotarseCount = remember(productos, posMinStockById, lowStockThreshold) {
+    productos.count {
+      val minPos = it.isaacPosId?.let { id -> posMinStockById[id] }
+      classifyStockAlert(it.stockPos, minPos, lowStockThreshold) == StockAlertLevel.POR_AGOTARSE
+    }
+  }
+
+  val filteredProducts = remember(productos, searchQuery, ftsFiltered, stockAlertFilter, posMinStockById, lowStockThreshold) {
     val q = searchQuery.trim()
-    if (q.isEmpty()) {
+    val base = if (q.isEmpty()) {
       productos
     } else {
       val fts = ftsFiltered
@@ -208,6 +231,12 @@ fun ProveedorDetalleScreen(
             it.categoria.lowercase().contains(low)
         }
       }
+    }
+    val levelFilter = stockAlertFilter
+    if (levelFilter == null) base
+    else base.filter {
+      val minPos = it.isaacPosId?.let { id -> posMinStockById[id] }
+      classifyStockAlert(it.stockPos, minPos, lowStockThreshold) == levelFilter
     }
   }
 
@@ -548,15 +577,56 @@ fun ProveedorDetalleScreen(
 
       if (productos.isNotEmpty()) {
         item(key = "products_search") {
-          OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Buscar por nombre o código...") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth(),
-          )
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(
+              value = searchQuery,
+              onValueChange = { searchQuery = it },
+              placeholder = { Text("Buscar por nombre o código...") },
+              leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+              singleLine = true,
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.fillMaxWidth(),
+            )
+            if (agotadosCount > 0 || porAgotarseCount > 0) {
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                  FilterChip(
+                    selected = stockAlertFilter == null,
+                    onClick = { stockAlertFilter = null },
+                    label = { Text("Todos (${productos.size})") },
+                  )
+                }
+                if (agotadosCount > 0) {
+                  item {
+                    FilterChip(
+                      selected = stockAlertFilter == StockAlertLevel.AGOTADO,
+                      onClick = {
+                        stockAlertFilter = if (stockAlertFilter == StockAlertLevel.AGOTADO) null else StockAlertLevel.AGOTADO
+                      },
+                      leadingIcon = {
+                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ZeroStockRed, modifier = Modifier.size(15.dp))
+                      },
+                      label = { Text("Agotados ($agotadosCount)") },
+                    )
+                  }
+                }
+                if (porAgotarseCount > 0) {
+                  item {
+                    FilterChip(
+                      selected = stockAlertFilter == StockAlertLevel.POR_AGOTARSE,
+                      onClick = {
+                        stockAlertFilter = if (stockAlertFilter == StockAlertLevel.POR_AGOTARSE) null else StockAlertLevel.POR_AGOTARSE
+                      },
+                      leadingIcon = {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = LowStockAmber, modifier = Modifier.size(15.dp))
+                      },
+                      label = { Text("Por agotarse ($porAgotarseCount)") },
+                    )
+                  }
+                }
+              }
+            }
+          }
         }
       }
 
@@ -595,8 +665,13 @@ fun ProveedorDetalleScreen(
         }
       } else {
         items(filteredProducts, key = { "prod_${it.id}" }) { producto ->
+          val effectiveMin = maxOf(
+            lowStockThreshold,
+            producto.isaacPosId?.let { posMinStockById[it] } ?: lowStockThreshold,
+          )
           ProductoCatalogoRow(
             producto = producto,
+            effectiveMinStock = effectiveMin,
             onSearchImage = { searchingImageProducto = producto },
             onEdit = { editingProducto = producto },
             onDelete = { onDeleteProducto(producto.id) },
@@ -987,6 +1062,7 @@ private fun CatalogoArchivoCard(
 @Composable
 private fun ProductoCatalogoRow(
   producto: Producto,
+  effectiveMinStock: Double = 5.0,
   onSearchImage: () -> Unit,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
@@ -1093,7 +1169,7 @@ private fun ProductoCatalogoRow(
         }
         if (producto.stockPos != null) {
           Spacer(Modifier.height(4.dp))
-          StockPosBadge(stock = producto.stockPos, isLow = producto.stockPos <= 5.0)
+          StockPosBadge(stock = producto.stockPos, isLow = producto.stockPos <= effectiveMinStock)
         }
       }
       IconButton(onClick = onEdit) {

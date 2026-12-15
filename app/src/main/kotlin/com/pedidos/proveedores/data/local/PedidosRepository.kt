@@ -1628,20 +1628,22 @@ class SqlitePedidosRepository(
     val threshold = lowStockThreshold
     val now = System.currentTimeMillis()
 
-    val lowStockByProv = mutableMapOf<Long, Int>()
+    val stockCountsByProv = mutableMapOf<Long, Pair<Int, Int>>()
     db.rawQuery(
       """
-      SELECT pr.proveedor_id, COUNT(*)
+      SELECT pr.proveedor_id,
+             SUM(CASE WHEN pr.stock_pos <= 0 THEN 1 ELSE 0 END) AS agotados,
+             SUM(CASE WHEN pr.stock_pos > 0 AND pr.stock_pos <= MAX(?, COALESCE(c.stock_minimo, ?)) THEN 1 ELSE 0 END) AS por_agotarse
       FROM productos pr
       LEFT JOIN isaac_pos_cache c ON c.producto_id = pr.isaac_pos_id
       WHERE pr.stock_pos IS NOT NULL
         AND pr.stock_pos <= MAX(?, COALESCE(c.stock_minimo, ?))
       GROUP BY pr.proveedor_id
       """.trimIndent(),
-      arrayOf(threshold.toString(), threshold.toString()),
+      arrayOf(threshold.toString(), threshold.toString(), threshold.toString(), threshold.toString()),
     ).use { c ->
       while (c.moveToNext()) {
-        lowStockByProv[c.getLong(0)] = c.getInt(1)
+        stockCountsByProv[c.getLong(0)] = c.getInt(1) to c.getInt(2)
       }
     }
 
@@ -1688,13 +1690,16 @@ class SqlitePedidosRepository(
           diasCredito = c.getIntOrNull(9) ?: 0,
           logoRuta = c.getStringOrNull(10),
         )
+        val (agotadosCount, porAgotarseCount) = stockCountsByProv[provId] ?: (0 to 0)
         result.add(
           ProveedorResumen(
             proveedor = prov,
             cantidadProductos = c.getInt(11),
             cantidadCatalogos = c.getInt(12),
             ultimoCatalogoEn = c.getLongOrNull(13),
-            productosBajoStock = lowStockByProv[provId] ?: 0,
+            productosBajoStock = agotadosCount + porAgotarseCount,
+            productosAgotados = agotadosCount,
+            productosPorAgotarse = porAgotarseCount,
             pedidosPendientesPago = c.getInt(14),
             montoPendientePago = c.getDouble(15),
             tienePagosVencidos = provId in overdueProvIds,

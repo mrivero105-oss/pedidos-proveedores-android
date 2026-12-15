@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Remove
@@ -67,6 +68,8 @@ import com.pedidos.proveedores.domain.model.CatalogoFormato
 import com.pedidos.proveedores.domain.model.Pedido
 import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.ProveedorResumen
+import com.pedidos.proveedores.domain.model.StockAlertLevel
+import com.pedidos.proveedores.domain.model.classifyStockAlert
 import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.OrderDraftState
 import com.pedidos.proveedores.ui.components.ManualOrderItemDialog
@@ -75,6 +78,7 @@ import com.pedidos.proveedores.ui.components.QuantityInputDialog
 import com.pedidos.proveedores.ui.theme.HealthyStockGreen
 import com.pedidos.proveedores.ui.theme.LowStockAmber
 import com.pedidos.proveedores.ui.theme.WhatsAppGreen
+import com.pedidos.proveedores.ui.theme.ZeroStockRed
 
 @Composable
 fun NuevoPedidoScreen(
@@ -84,6 +88,7 @@ fun NuevoPedidoScreen(
   draft: OrderDraftState,
   currentPedidoPreview: Pedido?,
   lowStockThreshold: Double = 5.0,
+  posMinStockById: Map<String, Double> = emptyMap(),
   onSelectProveedor: (Long) -> Unit,
   onIncrementProduct: (Producto) -> Unit,
   onDecrementProduct: (Producto) -> Unit,
@@ -98,12 +103,14 @@ fun NuevoPedidoScreen(
   onOpenWhatsAppPreview: () -> Unit,
   onGoToProveedores: () -> Unit,
   onPrefillLowStock: () -> Unit = {},
+  onPrefillOutOfStock: () -> Unit = {},
   onPrefillHabitual: () -> Unit = {},
   onSearchProductsFts: suspend (query: String, proveedorId: Long) -> List<Producto> = { _, _ -> emptyList() },
   modifier: Modifier = Modifier,
 ) {
   var searchQuery by remember { mutableStateOf("") }
   var onlySelected by remember { mutableStateOf(false) }
+  var onlyOutOfStock by remember { mutableStateOf(false) }
   var onlyLowStock by remember { mutableStateOf(false) }
   var showManualDialog by remember { mutableStateOf(false) }
   var quantityDialogProduct by remember { mutableStateOf<Producto?>(null) }
@@ -155,8 +162,15 @@ fun NuevoPedidoScreen(
   }
 
   val hasPosStockData = remember(provProducts) { provProducts.any { it.stockPos != null } }
-  val lowStockCount = remember(provProducts, lowStockThreshold) {
-    provProducts.count { it.stockPos != null && it.stockPos <= lowStockThreshold }
+  val outOfStockCount = remember(provProducts) {
+    provProducts.count { it.stockPos != null && it.stockPos <= 0.0 }
+  }
+  val lowStockCount = remember(provProducts, lowStockThreshold, posMinStockById) {
+    provProducts.count { prod ->
+      val minPos = prod.isaacPosId?.let { posMinStockById[it] }
+      val level = classifyStockAlert(prod.stockPos, minPos, lowStockThreshold)
+      level == StockAlertLevel.AGOTADO || level == StockAlertLevel.POR_AGOTARSE
+    }
   }
 
   var ftsIds by remember { mutableStateOf<Set<Long>?>(null) }
@@ -176,15 +190,20 @@ fun NuevoPedidoScreen(
     searchQuery,
     ftsIds,
     onlySelected,
+    onlyOutOfStock,
     onlyLowStock,
     lowStockThreshold,
+    posMinStockById,
     draft.quantitiesByProductId,
   ) {
     val q = searchQuery.trim()
     val ftsSet = ftsIds
     provProducts.filter { prod ->
       val matchesFilter = !onlySelected || (draft.quantitiesByProductId[prod.id] ?: 0.0) > 0.0
-      val matchesLowStock = !onlyLowStock || (prod.stockPos != null && prod.stockPos <= lowStockThreshold)
+      val minPos = prod.isaacPosId?.let { posMinStockById[it] }
+      val level = classifyStockAlert(prod.stockPos, minPos, lowStockThreshold)
+      val matchesOut = !onlyOutOfStock || level == StockAlertLevel.AGOTADO
+      val matchesLowStock = !onlyLowStock || (level == StockAlertLevel.AGOTADO || level == StockAlertLevel.POR_AGOTARSE)
       val matchesQuery = q.isEmpty() || if (ftsSet != null && ftsSet.isNotEmpty()) {
         prod.id in ftsSet
       } else {
@@ -193,7 +212,7 @@ fun NuevoPedidoScreen(
           prod.codigo.lowercase().contains(low) ||
           prod.categoria.lowercase().contains(low)
       }
-      matchesFilter && matchesLowStock && matchesQuery
+      matchesFilter && matchesOut && matchesLowStock && matchesQuery
     }
   }
 
@@ -291,12 +310,45 @@ fun NuevoPedidoScreen(
             label = { Text("En pedido (${draft.itemCount})") },
           )
         }
+        if (hasPosStockData && outOfStockCount > 0) {
+          item {
+            FilterChip(
+              selected = onlyOutOfStock,
+              onClick = {
+                onlyOutOfStock = !onlyOutOfStock
+                if (onlyOutOfStock) onlyLowStock = false
+              },
+              leadingIcon = {
+                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ZeroStockRed, modifier = Modifier.size(15.dp))
+              },
+              label = { Text("Agotados ($outOfStockCount)") },
+            )
+          }
+        }
         if (hasPosStockData) {
           item {
             FilterChip(
               selected = onlyLowStock,
-              onClick = { onlyLowStock = !onlyLowStock },
-              label = { Text("Bajo stock ($lowStockCount)") },
+              onClick = {
+                onlyLowStock = !onlyLowStock
+                if (onlyLowStock) onlyOutOfStock = false
+              },
+              label = { Text("Por agotarse ($lowStockCount)") },
+            )
+          }
+        }
+        if (outOfStockCount > 0) {
+          item {
+            FilterChip(
+              selected = false,
+              onClick = {
+                onPrefillOutOfStock()
+                onlySelected = true
+              },
+              leadingIcon = {
+                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ZeroStockRed, modifier = Modifier.size(15.dp))
+              },
+              label = { Text("Pedir agotados ($outOfStockCount)") },
             )
           }
         }
@@ -463,10 +515,14 @@ fun NuevoPedidoScreen(
         items(filteredProducts, key = { "order_prod_${it.id}" }) { producto ->
           val qty = draft.quantitiesByProductId[producto.id] ?: 0.0
           val effectivePrice = draft.customPricesByProductId[producto.id] ?: producto.precio
+          val effectiveMin = maxOf(
+            lowStockThreshold,
+            producto.isaacPosId?.let { posMinStockById[it] } ?: lowStockThreshold,
+          )
           ProductOrderCard(
             producto = producto,
             effectivePrice = effectivePrice,
-            lowStockThreshold = lowStockThreshold,
+            lowStockThreshold = effectiveMin,
             quantity = qty,
             onIncrement = { onIncrementProduct(producto) },
             onDecrement = { onDecrementProduct(producto) },
