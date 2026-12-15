@@ -6,6 +6,8 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.Base64
 import com.pedidos.proveedores.data.local.AiSettings
+import com.pedidos.proveedores.domain.images.LogoBoxParser
+import com.pedidos.proveedores.domain.images.NormalizedLogoBox
 import com.pedidos.proveedores.domain.model.ProductoImportado
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -365,6 +367,69 @@ class GeminiCatalogExtractor {
       paginasProcesadas = chunks.size,
       advertencia = warning,
     )
+  }
+
+  /**
+   * Detecta la ubicación exacta (`box_2d` en escala 0..1000) del logotipo de la empresa proveedora
+   * en la portada o encabezado de un catálogo (PDF o imagen).
+   */
+  suspend fun detectLogoBox(
+    jpegBase64: String,
+    apiKey: String,
+    model: String,
+  ): NormalizedLogoBox? = withContext(Dispatchers.IO) {
+    val cleanKey = apiKey.trim()
+    if (cleanKey.isEmpty() || jpegBase64.isBlank()) return@withContext null
+
+    val parts = JSONArray()
+      .put(
+        JSONObject().put(
+          "text",
+          """
+          Analiza esta portada o primera página de un catálogo de proveedor y localiza ÚNICAMENTE el LOGOTIPO o marca principal de la empresa distribuidora/proveedora (no fotos de productos, no tablas de precios, no textos legales).
+          Devuelve ÚNICAMENTE un JSON válido:
+          - "found": true si existe un logotipo claro de la empresa; false si no hay logotipo.
+          - "box_2d": [ymin, xmin, ymax, xmax] en enteros de 0 a 1000 encerrando ajustadamente el logotipo (o [] si found es false).
+          """.trimIndent(),
+        )
+      )
+      .put(
+        JSONObject().put(
+          "inline_data",
+          JSONObject()
+            .put("mime_type", "image/jpeg")
+            .put("data", jpegBase64),
+        )
+      )
+
+    val schema = JSONObject()
+      .put("type", "OBJECT")
+      .put(
+        "properties",
+        JSONObject()
+          .put("found", JSONObject().put("type", "BOOLEAN"))
+          .put(
+            "box_2d",
+            JSONObject()
+              .put("type", "ARRAY")
+              .put("items", JSONObject().put("type", "INTEGER")),
+          ),
+      )
+      .put("required", JSONArray().put("found").put("box_2d"))
+
+    val payload = JSONObject()
+      .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+      .put(
+        "generationConfig",
+        JSONObject()
+          .put("maxOutputTokens", 256)
+          .put("responseMimeType", "application/json")
+          .put("responseSchema", schema),
+      )
+
+    val resp = callGeminiPayloadWithRetry(apiKey = cleanKey, model = model, payload = payload).getOrNull()
+      ?: return@withContext null
+    LogoBoxParser.parseGeminiLogoResponse(resp)
   }
 
   private fun splitTextIntoChunks(rawText: String, maxCharsPerChunk: Int): List<String> {

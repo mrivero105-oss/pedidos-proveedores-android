@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.pedidos.proveedores.data.local.AiSettings
+import com.pedidos.proveedores.domain.images.ProviderLogoExtractor
+import com.pedidos.proveedores.domain.model.CatalogoArchivo
 import com.pedidos.proveedores.domain.model.CatalogoFormato
 import com.pedidos.proveedores.domain.model.ResultadoImportacion
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +55,7 @@ class CatalogImporter(
           val offlineHasPrices = offline.productos.any { it.precio != null }
           val shouldEscalateToAi = aiSettings.isConfigured &&
             (offline.productos.size < 2 || (!offlineHasPrices && offline.monedaSugerida != null))
-          if (shouldEscalateToAi) {
+          val chosen = if (shouldEscalateToAi) {
             onProgress(
               0,
               1,
@@ -86,6 +88,21 @@ class CatalogImporter(
             }
           } else {
             offline
+          }
+          if (chosen.logoCandidatoRuta != null) {
+            chosen
+          } else {
+            onProgress(1, 1, "Detectando logo del proveedor en la portada...")
+            val logoPath = runCatching {
+              ProviderLogoExtractor.extractFromPdf(
+                context = context,
+                proveedorId = proveedorId,
+                pdfFile = targetFile,
+                aiSettings = aiSettings,
+                geminiExtractor = geminiExtractor,
+              )
+            }.getOrNull()
+            chosen.copy(logoCandidatoRuta = logoPath)
           }
         }
         CatalogoFormato.XLSX -> parseExcel(targetFile, displayName)
@@ -253,6 +270,15 @@ class CatalogImporter(
             val thumb = item.paginaPdf?.let { thumbByPage[it] } ?: thumbByPage[1]
             item.copy(imagenRuta = thumb)
           }
+          val logoPath = runCatching {
+            ProviderLogoExtractor.extractFromImageFile(
+              context = context,
+              proveedorId = proveedorId,
+              imageFile = savedPairs.first().second.fullImageFile,
+              aiSettings = aiSettings,
+              geminiExtractor = geminiExtractor,
+            )
+          }.getOrNull()
           return@withContext ResultadoImportacion(
             formato = CatalogoFormato.IMAGEN,
             nombreArchivo = displayName,
@@ -261,6 +287,7 @@ class CatalogImporter(
             productos = enriched,
             advertencia = aiRes.advertencia,
             metodoExtraccion = "IA Gemini (${aiSettings.geminiModel})",
+            logoCandidatoRuta = logoPath,
           )
         }
       }
@@ -286,6 +313,16 @@ class CatalogImporter(
       null
     }
 
+    val logoPath = runCatching {
+      ProviderLogoExtractor.extractFromImageFile(
+        context = context,
+        proveedorId = proveedorId,
+        imageFile = savedPairs.first().second.fullImageFile,
+        aiSettings = aiSettings,
+        geminiExtractor = geminiExtractor,
+      )
+    }.getOrNull()
+
     ResultadoImportacion(
       formato = CatalogoFormato.IMAGEN,
       nombreArchivo = displayName,
@@ -294,6 +331,7 @@ class CatalogImporter(
       productos = productos,
       advertencia = hint,
       metodoExtraccion = "OCR Imágenes (offline)",
+      logoCandidatoRuta = logoPath,
     )
   }
 
@@ -321,6 +359,16 @@ class CatalogImporter(
       item.copy(imagenRuta = thumb)
     }
 
+    val logoPath = runCatching {
+      ProviderLogoExtractor.extractFromPdf(
+        context = context,
+        proveedorId = proveedorId,
+        pdfFile = pdfFile,
+        aiSettings = AiSettings(geminiApiKey = apiKey, geminiModel = model),
+        geminiExtractor = geminiExtractor,
+      )
+    }.getOrNull()
+
     ResultadoImportacion(
       formato = CatalogoFormato.PDF,
       nombreArchivo = displayName,
@@ -328,6 +376,7 @@ class CatalogImporter(
       productos = enriched,
       advertencia = result.advertencia,
       metodoExtraccion = "IA Gemini ($model)",
+      logoCandidatoRuta = logoPath,
     )
   }
 
@@ -380,6 +429,41 @@ class CatalogImporter(
     // Solo se utiliza la miniatura; eliminar la copia grande evita fugas de almacenamiento
     runCatching { pair.fullImageFile.delete() }
     pair.thumbFile.absolutePath
+  }
+
+  suspend fun extractProviderLogoFromCatalog(
+    proveedorId: Long,
+    catalogo: CatalogoArchivo,
+    aiSettings: AiSettings,
+  ): String? {
+    val file = File(catalogo.rutaLocal)
+    if (!file.exists()) return null
+    val candidate = when (catalogo.formato) {
+      CatalogoFormato.PDF -> ProviderLogoExtractor.extractFromPdf(
+        context = context,
+        proveedorId = proveedorId,
+        pdfFile = file,
+        aiSettings = aiSettings,
+        geminiExtractor = geminiExtractor,
+      )
+      CatalogoFormato.IMAGEN -> ProviderLogoExtractor.extractFromImageFile(
+        context = context,
+        proveedorId = proveedorId,
+        imageFile = file,
+        aiSettings = aiSettings,
+        geminiExtractor = geminiExtractor,
+      )
+      else -> null
+    } ?: return null
+    return ProviderLogoExtractor.promoteCandidateToPermanentLogo(context, proveedorId, candidate)
+  }
+
+  suspend fun saveManualProviderLogo(proveedorId: Long, uri: Uri): String? {
+    return ProviderLogoExtractor.saveManualLogoFromUri(context, proveedorId, uri)
+  }
+
+  fun promoteCandidateLogo(proveedorId: Long, candidatePath: String): String? {
+    return ProviderLogoExtractor.promoteCandidateToPermanentLogo(context, proveedorId, candidatePath)
   }
 
   private fun parsePdfOffline(

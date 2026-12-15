@@ -286,9 +286,13 @@ class IsaacPosClient {
   }
 
   private fun buildHttpErrorMessage(status: Int, body: String): String {
+    val detail = runCatching {
+      val obj = rpcJson.parseToJsonElement(body).jsonObject
+      obj["message"]?.jsonPrimitive?.content ?: obj["hint"]?.jsonPrimitive?.content
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: body.trim().take(120).takeIf { it.isNotBlank() }
     return when (status) {
-      401, 403 -> "Acceso denegado (HTTP $status). Verifica la clave Publishable o Anon de Supabase y las políticas RLS de lectura."
-      else -> "Error HTTP $status al conectar con Supabase${if (body.isNotBlank()) ": ${body.take(140)}" else "."}"
+      401, 403 -> "Acceso denegado (HTTP $status)${if (detail != null) ": $detail" else ". Verifica la clave Publishable o Anon de Supabase y permisos RLS."}"
+      else -> "Error HTTP $status al conectar con Supabase${if (detail != null) ": $detail" else "."}"
     }
   }
 }

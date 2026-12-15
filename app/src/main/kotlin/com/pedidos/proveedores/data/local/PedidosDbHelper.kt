@@ -43,7 +43,8 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
         pedido_minimo_bultos INTEGER,
         dias_pedido TEXT NOT NULL DEFAULT '',
         dias_despacho TEXT NOT NULL DEFAULT '',
-        dias_credito INTEGER NOT NULL DEFAULT 0
+        dias_credito INTEGER NOT NULL DEFAULT 0,
+        logo_ruta TEXT
       )
       """.trimIndent()
     )
@@ -191,6 +192,11 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
       db.execSQL("ALTER TABLE pedido_items ADD COLUMN costo_facturado REAL")
       createV7DeliveryComparisonObjects(db)
     }
+    if (oldVersion < 8) {
+      // Logo del proveedor extraído automáticamente de catálogos PDF / imágenes
+      db.execSQL("ALTER TABLE proveedores ADD COLUMN logo_ruta TEXT")
+      createProveedoresResumenView(db)
+    }
   }
 
   private fun createCoreIndexes(db: SQLiteDatabase) {
@@ -267,44 +273,7 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
     }
 
     // 4. Vistas SQL nativas (cálculos agregados en motor C de SQLite)
-    db.execSQL("DROP VIEW IF EXISTS v_proveedores_resumen")
-    db.execSQL(
-      """
-      CREATE VIEW v_proveedores_resumen AS
-      SELECT
-        p.id,
-        p.nombre,
-        p.telefono_whatsapp,
-        p.notas,
-        p.creado_en,
-        p.pedido_minimo_usd,
-        p.pedido_minimo_bultos,
-        p.dias_pedido,
-        p.dias_despacho,
-        p.dias_credito,
-        COALESCE((SELECT COUNT(*) FROM productos pr WHERE pr.proveedor_id = p.id), 0) AS cantidad_productos,
-        COALESCE((SELECT COUNT(*) FROM catalogos c WHERE c.proveedor_id = p.id), 0) AS cantidad_catalogos,
-        (SELECT MAX(c.importado_en) FROM catalogos c WHERE c.proveedor_id = p.id) AS ultimo_catalogo_en,
-        COALESCE((
-          SELECT COUNT(*)
-          FROM pedidos ped
-          WHERE ped.proveedor_id = p.id
-            AND ped.estado IN ('ENVIADO', 'RECIBIDO')
-            AND ped.estado_pago != 'PAGADO'
-        ), 0) AS pedidos_pendientes_pago,
-        COALESCE((
-          SELECT SUM(
-            MAX(0.0, COALESCE((SELECT SUM(COALESCE(pi.precio_unitario, 0.0) * pi.cantidad) FROM pedido_items pi WHERE pi.pedido_id = ped.id), 0.0) - ped.monto_pagado)
-          )
-          FROM pedidos ped
-          WHERE ped.proveedor_id = p.id
-            AND ped.estado IN ('ENVIADO', 'RECIBIDO')
-            AND ped.estado_pago != 'PAGADO'
-        ), 0.0) AS monto_pendiente_pago
-      FROM proveedores p
-      ORDER BY p.nombre COLLATE NOCASE ASC
-      """.trimIndent()
-    )
+    createProveedoresResumenView(db)
 
     db.execSQL("DROP VIEW IF EXISTS v_repedido_habitual")
     db.execSQL(
@@ -354,6 +323,48 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
       ORDER BY CASE WHEN ped.fecha_vencimiento IS NULL THEN 1 ELSE 0 END,
                ped.fecha_vencimiento ASC,
                ped.creado_en DESC
+      """.trimIndent()
+    )
+  }
+
+  private fun createProveedoresResumenView(db: SQLiteDatabase) {
+    db.execSQL("DROP VIEW IF EXISTS v_proveedores_resumen")
+    db.execSQL(
+      """
+      CREATE VIEW v_proveedores_resumen AS
+      SELECT
+        p.id,
+        p.nombre,
+        p.telefono_whatsapp,
+        p.notas,
+        p.creado_en,
+        p.pedido_minimo_usd,
+        p.pedido_minimo_bultos,
+        p.dias_pedido,
+        p.dias_despacho,
+        p.dias_credito,
+        p.logo_ruta,
+        COALESCE((SELECT COUNT(*) FROM productos pr WHERE pr.proveedor_id = p.id), 0) AS cantidad_productos,
+        COALESCE((SELECT COUNT(*) FROM catalogos c WHERE c.proveedor_id = p.id), 0) AS cantidad_catalogos,
+        (SELECT MAX(c.importado_en) FROM catalogos c WHERE c.proveedor_id = p.id) AS ultimo_catalogo_en,
+        COALESCE((
+          SELECT COUNT(*)
+          FROM pedidos ped
+          WHERE ped.proveedor_id = p.id
+            AND ped.estado IN ('ENVIADO', 'RECIBIDO')
+            AND ped.estado_pago != 'PAGADO'
+        ), 0) AS pedidos_pendientes_pago,
+        COALESCE((
+          SELECT SUM(
+            MAX(0.0, COALESCE((SELECT SUM(COALESCE(pi.precio_unitario, 0.0) * pi.cantidad) FROM pedido_items pi WHERE pi.pedido_id = ped.id), 0.0) - ped.monto_pagado)
+          )
+          FROM pedidos ped
+          WHERE ped.proveedor_id = p.id
+            AND ped.estado IN ('ENVIADO', 'RECIBIDO')
+            AND ped.estado_pago != 'PAGADO'
+        ), 0.0) AS monto_pendiente_pago
+      FROM proveedores p
+      ORDER BY p.nombre COLLATE NOCASE ASC
       """.trimIndent()
     )
   }
@@ -447,6 +458,6 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
 
   companion object {
     const val DATABASE_NAME = "pedidos_proveedores.db"
-    const val DATABASE_VERSION = 7
+    const val DATABASE_VERSION = 8
   }
 }

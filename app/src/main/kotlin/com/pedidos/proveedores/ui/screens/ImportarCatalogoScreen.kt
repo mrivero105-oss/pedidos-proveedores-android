@@ -2,6 +2,8 @@ package com.pedidos.proveedores.ui.screens
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -78,6 +80,7 @@ import com.pedidos.proveedores.ui.CatalogImportUiState
 import com.pedidos.proveedores.ui.components.ProductImageSearchDialog
 import com.pedidos.proveedores.ui.components.ProductThumbnail
 import com.pedidos.proveedores.ui.components.ProductoFormDialog
+import com.pedidos.proveedores.ui.components.ProveedorLogoAvatar
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -104,12 +107,21 @@ fun ImportarCatalogoScreen(
   onClearImageForItem: (tempId: Int) -> Unit = {},
   onAutoFetchMissingImages: () -> Unit = {},
   onCancelBatchImageSearch: () -> Unit = {},
+  onSetApplyLogo: (Boolean) -> Unit = {},
+  onPickCustomLogo: (Uri) -> Unit = {},
+  onClearDetectedLogo: () -> Unit = {},
   onConfirmImport: () -> Unit,
   onCancel: () -> Unit,
 ) {
   var editingItem by remember { mutableStateOf<ProductoImportado?>(null) }
   var searchingImageItem by remember { mutableStateOf<ProductoImportado?>(null) }
   var onlyWithoutCost by remember { mutableStateOf(false) }
+
+  val customLogoPicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.GetContent()
+  ) { uri ->
+    if (uri != null) onPickCustomLogo(uri)
+  }
 
   Scaffold(
     topBar = {
@@ -269,6 +281,61 @@ fun ImportarCatalogoScreen(
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                if (!resultado.logoCandidatoRuta.isNullOrBlank()) {
+                  Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.30f)),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Row(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                      ProveedorLogoAvatar(
+                        nombre = resultado.nombreArchivo,
+                        logoRuta = resultado.logoCandidatoRuta,
+                        size = 48.dp,
+                        cornerRadius = 10.dp,
+                      )
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                          text = "Logo detectado en el catálogo",
+                          style = MaterialTheme.typography.labelMedium,
+                          fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                          text = if (state.aplicarLogoProveedor) "Se asignará al proveedor al guardar"
+                          else "No se aplicará al proveedor",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                          TextButton(
+                            onClick = { customLogoPicker.launch("image/*") },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                          ) {
+                            Text("Cambiar", style = MaterialTheme.typography.labelSmall)
+                          }
+                          TextButton(
+                            onClick = onClearDetectedLogo,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                          ) {
+                            Text("Quitar", style = MaterialTheme.typography.labelSmall)
+                          }
+                        }
+                      }
+                      Checkbox(
+                        checked = state.aplicarLogoProveedor,
+                        onCheckedChange = onSetApplyLogo,
+                      )
+                    }
+                  }
+                }
 
                 if (supportsAi) {
                   Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

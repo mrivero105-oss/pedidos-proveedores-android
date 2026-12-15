@@ -83,6 +83,7 @@ sealed interface CatalogImportUiState {
     val tasaFijaBs: Double? = null,
     val modoIva: ModoIvaCatalogo = ModoIvaCatalogo.INCLUIDO,
     val porcentajeIva: Double = 16.0,
+    val aplicarLogoProveedor: Boolean = true,
     val guardando: Boolean = false,
   ) : CatalogImportUiState
   data class Error(val proveedorId: Long, val mensaje: String) : CatalogImportUiState
@@ -216,6 +217,9 @@ class AppViewModel(
 
   private val _backupStatusMessage = MutableStateFlow<String?>(null)
   val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
+
+  private val _extractingProviderLogo = MutableStateFlow(false)
+  val extractingProviderLogo: StateFlow<Boolean> = _extractingProviderLogo.asStateFlow()
 
   private var batchImageSearchJob: Job? = null
   private val draftJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -1029,6 +1033,98 @@ class AppViewModel(
     }
   }
 
+  fun setApplyDetectedLogo(apply: Boolean) {
+    _importState.update { state ->
+      if (state !is CatalogImportUiState.Ready) return@update state
+      state.copy(aplicarLogoProveedor = apply)
+    }
+  }
+
+  fun replaceImportedLogoFromGallery(uri: Uri) {
+    val current = _importState.value as? CatalogImportUiState.Ready ?: return
+    viewModelScope.launch {
+      val saved = runCatching {
+        catalogImporter.saveManualProviderLogo(current.proveedorId, uri)
+      }.getOrNull()
+      if (saved != null) {
+        current.resultado.logoCandidatoRuta?.let { old ->
+          if (old != saved) runCatching { File(old).delete() }
+        }
+        _importState.update { state ->
+          if (state !is CatalogImportUiState.Ready) return@update state
+          state.copy(
+            resultado = state.resultado.copy(logoCandidatoRuta = saved),
+            aplicarLogoProveedor = true,
+          )
+        }
+        showMessage("Logo personalizado cargado")
+      } else {
+        showMessage("No se pudo cargar esa imagen como logo")
+      }
+    }
+  }
+
+  fun clearImportedLogo() {
+    _importState.update { state ->
+      if (state !is CatalogImportUiState.Ready) return@update state
+      state.resultado.logoCandidatoRuta?.let { runCatching { File(it).delete() } }
+      state.copy(
+        resultado = state.resultado.copy(logoCandidatoRuta = null),
+        aplicarLogoProveedor = false,
+      )
+    }
+  }
+
+  fun extractLogoFromLatestCatalog(proveedorId: Long) {
+    if (_extractingProviderLogo.value) return
+    val visualCatalog = catalogos.value.firstOrNull {
+      it.proveedorId == proveedorId && (it.formato == CatalogoFormato.PDF || it.formato == CatalogoFormato.IMAGEN)
+    }
+    if (visualCatalog == null) {
+      showMessage("Este proveedor aún no tiene catálogos PDF o en imagen para extraer el logo")
+      return
+    }
+    _extractingProviderLogo.value = true
+    viewModelScope.launch {
+      try {
+        val logoPath = catalogImporter.extractProviderLogoFromCatalog(
+          proveedorId = proveedorId,
+          catalogo = visualCatalog,
+          aiSettings = aiSettingsStore.settings.value,
+        )
+        if (logoPath != null) {
+          repository.updateProveedorLogo(proveedorId, logoPath)
+          showMessage("Logo extraído del catálogo y asignado al proveedor")
+        } else {
+          showMessage("No se detectó un logo claro en la portada del catálogo. Puedes elegir uno desde tu galería.")
+        }
+      } catch (e: Exception) {
+        showMessage("No se pudo extraer el logo: ${e.localizedMessage ?: "error"}")
+      } finally {
+        _extractingProviderLogo.value = false
+      }
+    }
+  }
+
+  fun updateProveedorLogoFromUri(proveedorId: Long, uri: Uri) {
+    viewModelScope.launch {
+      val logoPath = runCatching { catalogImporter.saveManualProviderLogo(proveedorId, uri) }.getOrNull()
+      if (logoPath != null) {
+        repository.updateProveedorLogo(proveedorId, logoPath)
+        showMessage("Logo del proveedor actualizado")
+      } else {
+        showMessage("No se pudo guardar el logo seleccionado")
+      }
+    }
+  }
+
+  fun clearProveedorLogo(proveedorId: Long) {
+    viewModelScope.launch {
+      repository.updateProveedorLogo(proveedorId, null)
+      showMessage("Logo eliminado")
+    }
+  }
+
   fun confirmCatalogImport(onDone: (CatalogImportSaveResult) -> Unit) {
     cancelBatchImageSearch()
     val current = _importState.value as? CatalogImportUiState.Ready ?: return
@@ -1050,8 +1146,21 @@ class AppViewModel(
           porcentajeIva = current.porcentajeIva,
           pricingSettings = pricingSettingsStore.settings.value,
         )
+        val candidateLogo = current.resultado.logoCandidatoRuta
+        var logoApplied = false
+        if (!candidateLogo.isNullOrBlank()) {
+          if (current.aplicarLogoProveedor) {
+            val permanent = catalogImporter.promoteCandidateLogo(current.proveedorId, candidateLogo)
+            if (permanent != null) {
+              repository.updateProveedorLogo(current.proveedorId, permanent)
+              logoApplied = true
+            }
+          } else {
+            runCatching { File(candidateLogo).delete() }
+          }
+        }
         _importState.value = CatalogImportUiState.Idle
-        val msg = when {
+        val baseMsg = when {
           saveRes.updatedCount > 0 && saveRes.insertedCount > 0 ->
             "${saveRes.updatedCount} precios actualizados · ${saveRes.insertedCount} nuevos"
           saveRes.updatedCount > 0 ->
@@ -1060,7 +1169,7 @@ class AppViewModel(
             "Catálogo guardado con ${saveRes.insertedCount} producto(s)"
           else -> "Lista guardada para consulta"
         }
-        showMessage(msg)
+        showMessage(if (logoApplied) "$baseMsg · Logo asignado" else baseMsg)
         onDone(saveRes)
       } catch (e: Exception) {
         _importState.value = current.copy(guardando = false)
@@ -1073,6 +1182,7 @@ class AppViewModel(
     cancelBatchImageSearch()
     val current = _importState.value
     if (current is CatalogImportUiState.Ready) {
+      current.resultado.logoCandidatoRuta?.let { runCatching { File(it).delete() } }
       val mainFile = File(current.resultado.rutaLocal)
       runCatching { mainFile.delete() }
       mainFile.parentFile?.let { parent ->

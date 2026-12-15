@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -44,6 +45,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -86,6 +88,7 @@ import com.pedidos.proveedores.ui.components.ProductImageSearchDialog
 import com.pedidos.proveedores.ui.components.ProductThumbnail
 import com.pedidos.proveedores.ui.components.ProductoFormDialog
 import com.pedidos.proveedores.ui.components.ProveedorFormDialog
+import com.pedidos.proveedores.ui.components.ProveedorLogoAvatar
 import com.pedidos.proveedores.ui.theme.CsvBadgeColor
 import com.pedidos.proveedores.ui.theme.ExcelBadgeColor
 import com.pedidos.proveedores.ui.theme.ImageBadgeColor
@@ -123,6 +126,10 @@ fun ProveedorDetalleScreen(
   onAutoFetchMissingImages: () -> Unit = {},
   onCancelBatchImageSearch: () -> Unit = {},
   onSearchProductsFts: suspend (String) -> List<Producto> = { emptyList() },
+  extractingLogo: Boolean = false,
+  onExtractLogoFromCatalog: () -> Unit = {},
+  onPickLogoFromGallery: (Uri) -> Unit = {},
+  onClearLogo: () -> Unit = {},
   onStartOrder: () -> Unit,
   onOpenConciliar: () -> Unit = {},
 ) {
@@ -142,6 +149,20 @@ fun ProveedorDetalleScreen(
   var searchingImageProducto by remember { mutableStateOf<Producto?>(null) }
   var deletingCatalogo by remember { mutableStateOf<CatalogoArchivo?>(null) }
   var pricingCatalogo by remember { mutableStateOf<CatalogoArchivo?>(null) }
+  var showLogoDialog by remember { mutableStateOf(false) }
+
+  val hasVisualCatalog = remember(catalogos) {
+    catalogos.any { it.formato == CatalogoFormato.PDF || it.formato == CatalogoFormato.IMAGEN }
+  }
+
+  val logoPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.GetContent()
+  ) { uri ->
+    if (uri != null) {
+      showLogoDialog = false
+      onPickLogoFromGallery(uri)
+    }
+  }
 
   val filePickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument()
@@ -194,25 +215,37 @@ fun ProveedorDetalleScreen(
     topBar = {
       TopAppBar(
         title = {
-          Column {
-            Text(
-              text = proveedor.nombre,
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.clickable { showLogoDialog = true },
+          ) {
+            ProveedorLogoAvatar(
+              nombre = proveedor.nombre,
+              logoRuta = proveedor.logoRuta,
+              size = 34.dp,
+              cornerRadius = 8.dp,
             )
-            val sub = buildList {
-              if (proveedor.telefonoWhatsApp.isNotBlank()) add(proveedor.telefonoWhatsApp)
-              add("${productos.size} prod.")
-            }.joinToString(" · ")
-            Text(
-              text = sub,
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+              Text(
+                text = proveedor.nombre,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              val sub = buildList {
+                if (proveedor.telefonoWhatsApp.isNotBlank()) add(proveedor.telefonoWhatsApp)
+                add("${productos.size} prod.")
+              }.joinToString(" · ")
+              Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
           }
         },
         navigationIcon = {
@@ -288,6 +321,52 @@ fun ProveedorDetalleScreen(
               color = MaterialTheme.colorScheme.onSecondaryContainer,
               modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             )
+          }
+        }
+      }
+
+      if (proveedor.logoRuta.isNullOrBlank() && hasVisualCatalog) {
+        item(key = "extract_logo_prompt") {
+          Surface(
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable(enabled = !extractingLogo) { onExtractLogoFromCatalog() },
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                if (extractingLogo) {
+                  CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                } else {
+                  Icon(
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                  text = if (extractingLogo) "Extrayendo logo del catálogo..."
+                  else "Extraer logo automáticamente desde el catálogo",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+              }
+              Text(
+                text = "Extraer",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
           }
         }
       }
@@ -681,6 +760,80 @@ fun ProveedorDetalleScreen(
             Text("Solo archivo")
           }
           TextButton(onClick = { deletingCatalogo = null }) { Text("Cancelar") }
+        }
+      },
+    )
+  }
+
+  if (showLogoDialog) {
+    AlertDialog(
+      onDismissRequest = { if (!extractingLogo) showLogoDialog = false },
+      title = { Text("Logo del proveedor") },
+      text = {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          ProveedorLogoAvatar(
+            nombre = proveedor.nombre,
+            logoRuta = proveedor.logoRuta,
+            size = 96.dp,
+            cornerRadius = 16.dp,
+          )
+          Text(
+            text = if (!proveedor.logoRuta.isNullOrBlank()) {
+              "Este logo se muestra en la lista de proveedores y en su ficha."
+            } else {
+              "Extrae el logo automáticamente desde la portada del catálogo PDF o elige una imagen."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          if (hasVisualCatalog) {
+            Button(
+              onClick = { onExtractLogoFromCatalog() },
+              enabled = !extractingLogo,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              if (extractingLogo) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(16.dp),
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+              } else {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+              }
+              Spacer(Modifier.width(8.dp))
+              Text(if (extractingLogo) "Extrayendo logo..." else "Extraer del catálogo")
+            }
+          }
+          OutlinedButton(
+            onClick = { logoPickerLauncher.launch("image/*") },
+            enabled = !extractingLogo,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Elegir imagen de galería")
+          }
+          if (!proveedor.logoRuta.isNullOrBlank()) {
+            TextButton(
+              onClick = {
+                showLogoDialog = false
+                onClearLogo()
+              },
+              enabled = !extractingLogo,
+            ) {
+              Text("Quitar logo actual", color = MaterialTheme.colorScheme.error)
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showLogoDialog = false }, enabled = !extractingLogo) {
+          Text("Cerrar")
         }
       },
     )

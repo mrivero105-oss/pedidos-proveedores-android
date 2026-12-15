@@ -105,6 +105,7 @@ fun MainNavigation(
   val backupRunning by viewModel.backupRunning.collectAsState()
   val backupStatusMessage by viewModel.backupStatusMessage.collectAsState()
   val businessProfile by viewModel.businessProfile.collectAsState()
+  val extractingProviderLogo by viewModel.extractingProviderLogo.collectAsState()
 
   val pricingSummary = remember(
     proveedores,
@@ -378,6 +379,10 @@ fun MainNavigation(
               onAutoFetchMissingImages = { viewModel.autoFetchMissingImagesForProveedor(route.proveedorId) },
               onCancelBatchImageSearch = { viewModel.cancelBatchImageSearch() },
               onSearchProductsFts = { q -> viewModel.searchProductsFts(query = q, proveedorId = route.proveedorId, limit = 120) },
+              extractingLogo = extractingProviderLogo,
+              onExtractLogoFromCatalog = { viewModel.extractLogoFromLatestCatalog(route.proveedorId) },
+              onPickLogoFromGallery = { uri -> viewModel.updateProveedorLogoFromUri(route.proveedorId, uri) },
+              onClearLogo = { viewModel.clearProveedorLogo(route.proveedorId) },
               onStartOrder = {
                 viewModel.startOrderForProveedor(route.proveedorId)
                 selectedTab = TAB_NUEVO_PEDIDO
@@ -417,6 +422,9 @@ fun MainNavigation(
               onClearImageForItem = { tempId -> viewModel.clearImageFromImportedItem(tempId) },
               onAutoFetchMissingImages = { viewModel.autoFetchMissingImagesForImport() },
               onCancelBatchImageSearch = { viewModel.cancelBatchImageSearch() },
+              onSetApplyLogo = { viewModel.setApplyDetectedLogo(it) },
+              onPickCustomLogo = { uri -> viewModel.replaceImportedLogoFromGallery(uri) },
+              onClearDetectedLogo = { viewModel.clearImportedLogo() },
               onConfirmImport = {
                 viewModel.confirmCatalogImport { saveRes ->
                   backStack.removeLastOrNull()

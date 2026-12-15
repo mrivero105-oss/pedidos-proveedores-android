@@ -74,14 +74,13 @@ import com.pedidos.proveedores.domain.model.Proveedor
 import com.pedidos.proveedores.domain.model.ProveedorResumen
 import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.components.ProveedorFormDialog
+import com.pedidos.proveedores.ui.components.ProveedorLogoAvatar
 import com.pedidos.proveedores.ui.theme.HeroGradientEndDark
 import com.pedidos.proveedores.ui.theme.HeroGradientEndLight
 import com.pedidos.proveedores.ui.theme.HeroGradientStartDark
 import com.pedidos.proveedores.ui.theme.HeroGradientStartLight
 import com.pedidos.proveedores.ui.theme.LowStockAmber
 import com.pedidos.proveedores.ui.theme.ZeroStockRed
-import com.pedidos.proveedores.ui.theme.providerAvatarColor
-import com.pedidos.proveedores.ui.theme.providerInitials
 import kotlinx.coroutines.delay
 import java.util.Calendar
 
@@ -703,8 +702,6 @@ private fun ProveedorCard(
   onStartOrder: () -> Unit,
 ) {
   val prov = resumen.proveedor
-  val avatarColor = remember(prov.nombre) { providerAvatarColor(prov.nombre) }
-  val initials = remember(prov.nombre) { providerInitials(prov.nombre) }
 
   Card(
     modifier = Modifier
@@ -721,21 +718,12 @@ private fun ProveedorCard(
         .padding(horizontal = 10.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Surface(
-        color = avatarColor.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, avatarColor.copy(alpha = 0.28f)),
-        modifier = Modifier.size(38.dp),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Text(
-            text = initials,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = avatarColor,
-          )
-        }
-      }
+      ProveedorLogoAvatar(
+        nombre = prov.nombre,
+        logoRuta = prov.logoRuta,
+        size = 42.dp,
+        cornerRadius = 10.dp,
+      )
 
       Spacer(Modifier.width(9.dp))
 

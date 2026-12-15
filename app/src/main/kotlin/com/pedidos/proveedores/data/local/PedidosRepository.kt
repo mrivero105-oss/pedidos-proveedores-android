@@ -47,6 +47,7 @@ interface PedidosRepository {
 
   suspend fun refreshAll()
   suspend fun saveProveedor(proveedor: Proveedor): Long
+  suspend fun updateProveedorLogo(proveedorId: Long, logoRuta: String?)
   suspend fun deleteProveedor(proveedorId: Long)
 
   suspend fun saveProducto(
@@ -222,6 +223,11 @@ class SqlitePedidosRepository(
       put("dias_pedido", proveedor.diasPedido.trim())
       put("dias_despacho", proveedor.diasDespacho.trim())
       put("dias_credito", proveedor.diasCredito.coerceIn(0, 365))
+      if (!proveedor.logoRuta.isNullOrBlank()) {
+        put("logo_ruta", proveedor.logoRuta.trim())
+      } else {
+        putNull("logo_ruta")
+      }
       if (proveedor.id == 0L) {
         put("creado_en", proveedor.creadoEn)
       }
@@ -246,9 +252,31 @@ class SqlitePedidosRepository(
     id
   }
 
+  override suspend fun updateProveedorLogo(proveedorId: Long, logoRuta: String?) = withContext(Dispatchers.IO) {
+    val db = dbHelper.writableDatabase
+    val prevLogo = db.rawQuery(
+      "SELECT logo_ruta FROM proveedores WHERE id = ?",
+      arrayOf(proveedorId.toString()),
+    ).use { c ->
+      if (c.moveToFirst()) c.getStringOrNull(0) else null
+    }
+    val cleanNew = logoRuta?.trim()?.takeIf { it.isNotBlank() }
+    val cv = ContentValues().apply {
+      if (cleanNew != null) put("logo_ruta", cleanNew) else putNull("logo_ruta")
+    }
+    db.update("proveedores", cv, "id = ?", arrayOf(proveedorId.toString()))
+    if (!prevLogo.isNullOrBlank() && prevLogo != cleanNew) {
+      runCatching { File(prevLogo).delete() }
+    }
+    reloadTables(proveedores = true)
+  }
+
   override suspend fun deleteProveedor(proveedorId: Long) = withContext(Dispatchers.IO) {
     val db = dbHelper.writableDatabase
     val pathsToDelete = mutableListOf<String>()
+    db.rawQuery("SELECT logo_ruta FROM proveedores WHERE id = ? AND logo_ruta IS NOT NULL", arrayOf(proveedorId.toString())).use { c ->
+      while (c.moveToNext()) c.getStringOrNull(0)?.takeIf { it.isNotBlank() }?.let { pathsToDelete.add(it) }
+    }
     db.rawQuery("SELECT ruta_local FROM catalogos WHERE proveedor_id = ?", arrayOf(proveedorId.toString())).use { c ->
       while (c.moveToNext()) pathsToDelete.add(c.getString(0))
     }
@@ -1565,7 +1593,7 @@ class SqlitePedidosRepository(
     db.rawQuery(
       """
       SELECT id, nombre, telefono_whatsapp, notas, creado_en,
-             pedido_minimo_usd, pedido_minimo_bultos, dias_pedido, dias_despacho, dias_credito
+             pedido_minimo_usd, pedido_minimo_bultos, dias_pedido, dias_despacho, dias_credito, logo_ruta
       FROM proveedores
       ORDER BY nombre COLLATE NOCASE ASC
       """.trimIndent(),
@@ -1584,6 +1612,7 @@ class SqlitePedidosRepository(
             diasPedido = c.getStringOrNull(7).orEmpty(),
             diasDespacho = c.getStringOrNull(8).orEmpty(),
             diasCredito = c.getIntOrNull(9) ?: 0,
+            logoRuta = c.getStringOrNull(10),
           )
         )
       }
@@ -1637,7 +1666,7 @@ class SqlitePedidosRepository(
     db.rawQuery(
       """
       SELECT id, nombre, telefono_whatsapp, notas, creado_en,
-             pedido_minimo_usd, pedido_minimo_bultos, dias_pedido, dias_despacho, dias_credito,
+             pedido_minimo_usd, pedido_minimo_bultos, dias_pedido, dias_despacho, dias_credito, logo_ruta,
              cantidad_productos, cantidad_catalogos, ultimo_catalogo_en,
              pedidos_pendientes_pago, monto_pendiente_pago
       FROM v_proveedores_resumen
@@ -1657,16 +1686,17 @@ class SqlitePedidosRepository(
           diasPedido = c.getStringOrNull(7).orEmpty(),
           diasDespacho = c.getStringOrNull(8).orEmpty(),
           diasCredito = c.getIntOrNull(9) ?: 0,
+          logoRuta = c.getStringOrNull(10),
         )
         result.add(
           ProveedorResumen(
             proveedor = prov,
-            cantidadProductos = c.getInt(10),
-            cantidadCatalogos = c.getInt(11),
-            ultimoCatalogoEn = c.getLongOrNull(12),
+            cantidadProductos = c.getInt(11),
+            cantidadCatalogos = c.getInt(12),
+            ultimoCatalogoEn = c.getLongOrNull(13),
             productosBajoStock = lowStockByProv[provId] ?: 0,
-            pedidosPendientesPago = c.getInt(13),
-            montoPendientePago = c.getDouble(14),
+            pedidosPendientesPago = c.getInt(14),
+            montoPendientePago = c.getDouble(15),
             tienePagosVencidos = provId in overdueProvIds,
           )
         )

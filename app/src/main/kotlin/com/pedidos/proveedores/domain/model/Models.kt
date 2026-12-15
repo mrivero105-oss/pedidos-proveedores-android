@@ -80,6 +80,7 @@ data class Proveedor(
   val diasPedido: String = "",
   val diasDespacho: String = "",
   val diasCredito: Int = 0,
+  val logoRuta: String? = null,
 ) {
   fun diasPedidoSet(): Set<Int> = parseDaysCsv(diasPedido)
   fun diasDespachoSet(): Set<Int> = parseDaysCsv(diasDespacho)
@@ -228,6 +229,7 @@ data class ResultadoImportacion(
   val monedaSugerida: MonedaCatalogo? = null,
   val modoIvaSugerido: ModoIvaCatalogo? = null,
   val textoOriginal: String? = null,
+  val logoCandidatoRuta: String? = null,
 )
 
 data class PedidoItem(
