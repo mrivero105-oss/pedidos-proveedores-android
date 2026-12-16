@@ -243,17 +243,20 @@ fun ProveedorDetalleScreen(
   Scaffold(
     topBar = {
       TopAppBar(
+        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+          containerColor = MaterialTheme.colorScheme.background,
+        ),
         title = {
           Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.clickable { showLogoDialog = true },
           ) {
             ProveedorLogoAvatar(
               nombre = proveedor.nombre,
               logoRuta = proveedor.logoRuta,
-              size = 34.dp,
-              cornerRadius = 8.dp,
+              size = 38.dp,
+              cornerRadius = 11.dp,
             )
             Column(modifier = Modifier.weight(1f, fill = false)) {
               Text(
@@ -285,8 +288,8 @@ fun ProveedorDetalleScreen(
         actions = {
           FilledTonalButton(
             onClick = onStartOrder,
-            shape = RoundedCornerShape(10.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
           ) {
             Icon(Icons.Rounded.ShoppingCartCheckout, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
@@ -308,9 +311,9 @@ fun ProveedorDetalleScreen(
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding)
-        .padding(horizontal = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-      contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+        .padding(horizontal = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+      contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
     ) {
       if (proveedor.notas.isNotBlank()) {
         item(key = "prov_notes") {
@@ -336,19 +339,19 @@ fun ProveedorDetalleScreen(
             if (proveedor.diasCredito > 0) add("Crédito: ${proveedor.diasCredito}d")
           }
           Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)),
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier
               .fillMaxWidth()
               .clickable { showEditProveedor = true },
           ) {
             Text(
               text = chips.joinToString(" · "),
-              style = MaterialTheme.typography.labelSmall,
+              style = MaterialTheme.typography.labelMedium,
               fontWeight = FontWeight.Medium,
-              color = MaterialTheme.colorScheme.onSecondaryContainer,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             )
           }
         }
@@ -1068,7 +1071,7 @@ private fun ProductoCatalogoRow(
   onDelete: () -> Unit,
 ) {
   Card(
-    shape = RoundedCornerShape(12.dp),
+    shape = RoundedCornerShape(20.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -1077,7 +1080,7 @@ private fun ProductoCatalogoRow(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 10.dp, vertical = 8.dp),
+        .padding(horizontal = 13.dp, vertical = 11.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Box(

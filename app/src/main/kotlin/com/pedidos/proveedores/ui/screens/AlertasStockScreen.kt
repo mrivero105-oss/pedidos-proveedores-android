@@ -211,16 +211,19 @@ fun AlertasStockScreen(
   Scaffold(
     topBar = {
       TopAppBar(
+        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+          containerColor = MaterialTheme.colorScheme.background,
+        ),
         title = {
           Column {
             Text(
-              text = "Agotados y por agotarse",
-              style = MaterialTheme.typography.titleMedium,
+              text = "Reposición Isaac POS",
+              style = MaterialTheme.typography.titleLarge,
               fontWeight = FontWeight.Bold,
             )
             Text(
-              text = "Isaac POS · $lastSyncLabel",
-              style = MaterialTheme.typography.labelSmall,
+              text = "Sincronizado · $lastSyncLabel",
+              style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
@@ -234,15 +237,15 @@ fun AlertasStockScreen(
           FilledTonalButton(
             onClick = { if (settings.isConfigured) onSyncNow() else onOpenIsaacPosConfig() },
             enabled = syncState !is IsaacPosSyncUiState.Syncing,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(14.dp),
           ) {
             if (syncState is IsaacPosSyncUiState.Syncing) {
               CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
             } else {
               Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
             }
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(5.dp))
             Text(if (settings.isConfigured) "Sync" else "Conectar", style = MaterialTheme.typography.labelMedium)
           }
         },
@@ -253,8 +256,8 @@ fun AlertasStockScreen(
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding)
-        .padding(horizontal = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+        .padding(horizontal = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       if (syncState is IsaacPosSyncUiState.Error) {
         Surface(
@@ -387,33 +390,33 @@ fun AlertasStockScreen(
           groupedByProvider.forEach { group ->
             item(key = "alert_group_${group.proveedor.id}") {
               Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(
                   1.dp,
                   if (group.agotadosCount > 0) ZeroStockRed.copy(alpha = 0.35f) else LowStockAmber.copy(alpha = 0.35f),
                 ),
                 modifier = Modifier
                   .fillMaxWidth()
-                  .padding(top = 4.dp),
+                  .padding(top = 6.dp),
               ) {
                 Row(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 13.dp, vertical = 11.dp),
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                   Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f),
                   ) {
                     ProveedorLogoAvatar(
                       nombre = group.proveedor.nombre,
                       logoRuta = group.proveedor.logoRuta,
-                      size = 34.dp,
-                      cornerRadius = 8.dp,
+                      size = 38.dp,
+                      cornerRadius = 12.dp,
                     )
                     Column {
                       Text(
@@ -435,18 +438,18 @@ fun AlertasStockScreen(
                       )
                     }
                   }
-                  FilledTonalButton(
+                  androidx.compose.material3.Button(
                     onClick = {
                       onOrderProviderAlerts(
                         group.proveedor.id,
                         selectedFilter == StockAlertFilter.AGOTADOS,
                       )
                     },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(9.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(14.dp),
                   ) {
                     Icon(Icons.Rounded.ShoppingCartCheckout, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text("Pedir (${group.items.size})", style = MaterialTheme.typography.labelMedium)
                   }
                 }
@@ -457,16 +460,16 @@ fun AlertasStockScreen(
               val isOut = entry.level == StockAlertLevel.AGOTADO
               val accent = if (isOut) ZeroStockRed else LowStockAmber
               Card(
-                shape = RoundedCornerShape(11.dp),
+                shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                 modifier = Modifier.fillMaxWidth(),
               ) {
                 Row(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 13.dp, vertical = 10.dp),
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
                   if (!entry.producto.imagenRuta.isNullOrBlank()) {

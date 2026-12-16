@@ -3,82 +3,105 @@ package com.pedidos.proveedores.ui.theme
 import androidx.compose.ui.graphics.Color
 import kotlin.math.abs
 
-// Paleta híbrida: Minimalista Claro + Ejecutivo Azul-Cian/Esmeralda + Oscuro Premium estilo Isaac POS
-val PrimaryLight = Color(0xFF0369A1)         // Azul cian ejecutivo
+// ============================================================================
+// Isaac Orders v2.0 — Editorial Warm Commerce × Carbón OLED & Índigo
+// ============================================================================
+
+// Modo Claro: Marfil Editorial Cálido (tipo Apple / Notion, cero fatiga visual)
+val PrimaryLight = Color(0xFF4F46E5)           // Índigo editorial profundo
 val OnPrimaryLight = Color(0xFFFFFFFF)
-val PrimaryContainerLight = Color(0xFFE0F2FE)
-val OnPrimaryContainerLight = Color(0xFF0C4A6E)
+val PrimaryContainerLight = Color(0xFFE8E7FE)  // Índigo suave translúcido
+val OnPrimaryContainerLight = Color(0xFF312E81)
 
-val SecondaryLight = Color(0xFF0F766E)       // Esmeralda comercial
+val SecondaryLight = Color(0xFF059669)         // Esmeralda comercial
 val OnSecondaryLight = Color(0xFFFFFFFF)
-val SecondaryContainerLight = Color(0xFFCCFBF1)
-val OnSecondaryContainerLight = Color(0xFF134E4A)
+val SecondaryContainerLight = Color(0xFFD1FAE5)
+val OnSecondaryContainerLight = Color(0xFF064E3B)
 
-val TertiaryLight = Color(0xFFB45309)        // Ámbar alertas
+val TertiaryLight = Color(0xFFB45309)          // Terracota / Ámbar cálido
 val OnTertiaryLight = Color(0xFFFFFFFF)
 val TertiaryContainerLight = Color(0xFFFEF3C7)
 val OnTertiaryContainerLight = Color(0xFF78350F)
 
-val BackgroundLight = Color(0xFFF5F7FA)      // Blanco niebla limpio
-val SurfaceLight = Color(0xFFFFFFFF)
-val SurfaceVariantLight = Color(0xFFEDF2F7)
-val OnSurfaceLight = Color(0xFF0F172A)
-val OnSurfaceVariantLight = Color(0xFF475569)
-val OutlineLight = Color(0xFFCBD5E1)
-val OutlineVariantLight = Color(0xFFE2E8F0)
+val ErrorLight = Color(0xFFDC2626)
+val OnErrorLight = Color(0xFFFFFFFF)
+val ErrorContainerLight = Color(0xFFFEE2E2)
+val OnErrorContainerLight = Color(0xFF7F1D1D)
 
-// Oscuro Premium estilo Isaac POS (grafito profundo + cian eléctrico + esmeralda)
-val PrimaryDark = Color(0xFF38BDF8)
-val OnPrimaryDark = Color(0xFF062336)
-val PrimaryContainerDark = Color(0xFF0E3A57)
-val OnPrimaryContainerDark = Color(0xFFE0F2FE)
+val BackgroundLight = Color(0xFFF6F4EF)        // Marfil cálido editorial
+val SurfaceLight = Color(0xFFFFFFFF)           // Tarjeta blanco limpio
+val SurfaceVariantLight = Color(0xFFEFECE5)    // Superficie secundaria cálida
+val SurfaceContainerHighLight = Color(0xFFE6E1D6)
+val OnSurfaceLight = Color(0xFF141418)         // Tinta carbón
+val OnSurfaceVariantLight = Color(0xFF65635E)  // Gris piedra cálido
+val OutlineLight = Color(0xFFD4CCC0)
+val OutlineVariantLight = Color(0xFFE5DFD4)
 
-val SecondaryDark = Color(0xFF34D399)
-val OnSecondaryDark = Color(0xFF052E20)
-val SecondaryContainerDark = Color(0xFF0B3B2E)
+// Modo Oscuro: Carbón Puro OLED (#000000) + Índigo/Violeta y Blanco Nítido
+val PrimaryDark = Color(0xFF818CF8)            // Índigo luminoso
+val OnPrimaryDark = Color(0xFF0B0B14)
+val PrimaryContainerDark = Color(0xFF1D1D3B)   // Cápsula índigo profunda
+val OnPrimaryContainerDark = Color(0xFFE0E7FF)
+
+val SecondaryDark = Color(0xFF34D399)          // Esmeralda OLED
+val OnSecondaryDark = Color(0xFF04261B)
+val SecondaryContainerDark = Color(0xFF0B2B22)
 val OnSecondaryContainerDark = Color(0xFFD1FAE5)
 
-val TertiaryDark = Color(0xFFFBBF24)
-val OnTertiaryDark = Color(0xFF451A03)
-val TertiaryContainerDark = Color(0xFF5C2D09)
+val TertiaryDark = Color(0xFFFBBF24)           // Ámbar OLED
+val OnTertiaryDark = Color(0xFF3B1A02)
+val TertiaryContainerDark = Color(0xFF352408)
 val OnTertiaryContainerDark = Color(0xFFFEF3C7)
 
-val BackgroundDark = Color(0xFF080D18)
-val SurfaceDark = Color(0xFF111827)
-val SurfaceVariantDark = Color(0xFF182336)
-val OnSurfaceDark = Color(0xFFF1F5F9)
-val OnSurfaceVariantDark = Color(0xFF94A3B8)
-val OutlineDark = Color(0xFF334155)
-val OutlineVariantDark = Color(0xFF223047)
+val ErrorDark = Color(0xFFFB7185)              // Coral carmesí nítido
+val OnErrorDark = Color(0xFF3B0814)
+val ErrorContainerDark = Color(0xFF3A111C)
+val OnErrorContainerDark = Color(0xFFFFE4E6)
 
-// Degradado ejecutivo Hero (estilo Isaac POS)
-val HeroGradientStartLight = Color(0xFF0C4A6E)
-val HeroGradientEndLight = Color(0xFF0F766E)
-val HeroGradientStartDark = Color(0xFF0F2942)
-val HeroGradientEndDark = Color(0xFF0B3B3A)
+val BackgroundDark = Color(0xFF000000)         // OLED Negro Puro (#000000)
+val SurfaceDark = Color(0xFF0E0E12)            // Carbón elevado
+val SurfaceVariantDark = Color(0xFF16161E)     // Mosaico interior carbón
+val SurfaceContainerHighDark = Color(0xFF1F1F2B)
+val OnSurfaceDark = Color(0xFFFAFAFA)          // Blanco nítido
+val OnSurfaceVariantDark = Color(0xFF9898A6)   // Gris frío legible
+val OutlineDark = Color(0xFF2D2D3C)
+val OutlineVariantDark = Color(0xFF1C1C26)
 
-// Colores semánticos de dominio
+// Superficies del Dock Flotante y acentos Indigo sólidos
+val IndigoCore = Color(0xFF6366F1)
+val DockSurfaceDark = Color(0xE813131C)
+val DockSurfaceLight = Color(0xF0FFFFFF)
+val DockBorderDark = Color(0x26FFFFFF)
+val DockBorderLight = Color(0x1C141418)
+
+// Degradados Hero (armónicos con Índigo / OLED y Marfil)
+val HeroGradientStartLight = Color(0xFF1E1B4B)
+val HeroGradientEndLight = Color(0xFF4338CA)
+val HeroGradientStartDark = Color(0xFF11111C)
+val HeroGradientEndDark = Color(0xFF1E1B3A)
+
+// Colores semánticos de dominio (proveedores y pedidos)
 val WhatsAppGreen = Color(0xFF16A34A)
 val WhatsAppGreenDark = Color(0xFF15803D)
-val PdfBadgeColor = Color(0xFFDC2626)
-val ExcelBadgeColor = Color(0xFF15803D)
-val CsvBadgeColor = Color(0xFF2563EB)
+val PdfBadgeColor = Color(0xFFE11D48)
+val ExcelBadgeColor = Color(0xFF059669)
+val CsvBadgeColor = Color(0xFF4F46E5)
 val ImageBadgeColor = Color(0xFF7C3AED)
 val StatusDraftColor = Color(0xFFD97706)
-val StatusSentColor = Color(0xFF0284C7)
-val StatusReceivedColor = Color(0xFF16A34A)
-val LowStockAmber = Color(0xFFD97706)
-val ZeroStockRed = Color(0xFFDC2626)
-val HealthyStockGreen = Color(0xFF16A34A)
+val StatusSentColor = Color(0xFF6366F1)
+val StatusReceivedColor = Color(0xFF10B981)
+val LowStockAmber = Color(0xFFF59E0B)
+val ZeroStockRed = Color(0xFFEF4444)
+val HealthyStockGreen = Color(0xFF10B981)
 
-// Paleta de avatares por proveedor (6 tonos ejecutivos consistentes)
+// Paleta de avatares por proveedor (6 tonos editoriales modernos)
 private val ProviderAvatarColors = listOf(
-  Color(0xFF0284C7), // Cian
-  Color(0xFF0F766E), // Esmeralda
-  Color(0xFF4F46E5), // Índigo
-  Color(0xFFD97706), // Ámbar
-  Color(0xFF7C3AED), // Violeta
-  Color(0xFFBE185D), // Carmesí
+  Color(0xFF6366F1), // Índigo
+  Color(0xFF8B5CF6), // Violeta
+  Color(0xFF0EA5E9), // Cian
+  Color(0xFF059669), // Esmeralda
+  Color(0xFFD97706), // Terracota Ámbar
+  Color(0xFFE11D48), // Carmesí
 )
 
 fun providerAvatarColor(name: String): Color {

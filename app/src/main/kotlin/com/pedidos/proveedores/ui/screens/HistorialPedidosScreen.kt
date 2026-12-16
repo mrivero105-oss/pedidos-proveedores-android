@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
@@ -111,19 +113,20 @@ fun HistorialPedidosScreen(
   Column(
     modifier = modifier
       .fillMaxSize()
-      .padding(horizontal = 12.dp),
+      .statusBarsPadding()
+      .padding(horizontal = 16.dp),
   ) {
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(top = 8.dp, bottom = 6.dp),
+        .padding(top = 10.dp, bottom = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
       Column(modifier = Modifier.weight(1f)) {
         Text(
           text = "Pedidos",
-          style = MaterialTheme.typography.titleLarge,
+          style = MaterialTheme.typography.headlineSmall,
           fontWeight = FontWeight.Bold,
         )
         val totalBultos = filtered.sumOf { it.totalCantidad }
@@ -195,6 +198,7 @@ fun HistorialPedidosScreen(
         FilterChip(
           selected = selectedFilter == filter,
           onClick = { selectedFilter = if (selectedFilter == filter && filter != HistorialFilter.TODOS) HistorialFilter.TODOS else filter },
+          shape = CircleShape,
           label = { Text("${filter.label} ($count)") },
         )
       }
@@ -225,7 +229,7 @@ fun HistorialPedidosScreen(
     } else {
       LazyColumn(
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(bottom = 112.dp),
       ) {
         items(filtered, key = { it.id }) { pedido ->
           PedidoHistoryCard(
@@ -256,7 +260,7 @@ private fun PedidoHistoryCard(
   val isOverdue = pedido.estaVencido(nowMs)
 
   Card(
-    shape = RoundedCornerShape(14.dp),
+    shape = RoundedCornerShape(22.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     border = BorderStroke(
       1.dp,
@@ -268,8 +272,8 @@ private fun PedidoHistoryCard(
       .clickable(onClick = onClick),
   ) {
     Column(
-      modifier = Modifier.padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
+      modifier = Modifier.padding(15.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),

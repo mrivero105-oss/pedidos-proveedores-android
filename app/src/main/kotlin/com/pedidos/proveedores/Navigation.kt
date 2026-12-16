@@ -1,25 +1,11 @@
 package com.pedidos.proveedores
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.CompareArrows
-import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
-import androidx.compose.material.icons.rounded.ShoppingCartCheckout
-import androidx.compose.material.icons.rounded.Storefront
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -52,6 +39,7 @@ import com.pedidos.proveedores.ui.OtaUiState
 import com.pedidos.proveedores.ui.components.AiSettingsDialog
 import com.pedidos.proveedores.ui.components.BackupRestoreDialog
 import com.pedidos.proveedores.ui.components.BusinessProfileDialog
+import com.pedidos.proveedores.ui.components.FloatingCapsuleDock
 import com.pedidos.proveedores.ui.components.OtaUpdateDialog
 import com.pedidos.proveedores.ui.components.SharedProviderPickerDialog
 import com.pedidos.proveedores.ui.components.WhatsAppPreviewDialog
@@ -168,58 +156,22 @@ fun MainNavigation(
         },
         entryProvider = entryProvider {
           entry<HomeRoute> {
-            Scaffold(
-              bottomBar = {
-                Column {
-                  HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                  NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 0.dp,
-                  ) {
-                    NavigationBarItem(
-                      selected = selectedTab == TAB_PROVEEDORES,
-                      onClick = { selectedTab = TAB_PROVEEDORES },
-                      icon = { Icon(Icons.Rounded.Storefront, contentDescription = null) },
-                      label = { Text("Inicio") },
-                    )
-                    NavigationBarItem(
-                      selected = selectedTab == TAB_PRECIOS,
-                      onClick = { selectedTab = TAB_PRECIOS },
-                      icon = { Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = null) },
-                      label = { Text("Compras") },
-                    )
-                    NavigationBarItem(
-                      selected = selectedTab == TAB_NUEVO_PEDIDO,
-                      onClick = { selectedTab = TAB_NUEVO_PEDIDO },
-                      icon = {
-                        BadgedBox(
-                          badge = {
-                            if (orderDraft.itemCount > 0) {
-                              Badge { Text(orderDraft.itemCount.toString()) }
-                            }
-                          }
-                        ) {
-                          Icon(Icons.Rounded.ShoppingCartCheckout, contentDescription = null)
-                        }
-                      },
-                      label = { Text("Pedir") },
-                    )
-                    NavigationBarItem(
-                      selected = selectedTab == TAB_HISTORIAL,
-                      onClick = { selectedTab = TAB_HISTORIAL },
-                      icon = { Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = null) },
-                      label = { Text("Pedidos") },
-                    )
-                  }
-                }
-              },
-            ) { homePadding ->
+            val totalCriticalAlerts = remember(proveedores) {
+              proveedores.sumOf { it.productosAgotados + it.productosPorAgotarse }
+            }
+            val overdueCount = remember(proveedores) {
+              proveedores.count { it.tienePagosVencidos }
+            }
+            val tabContentModifier = Modifier
+              .fillMaxSize()
+              .padding(bottom = 86.dp)
+
+            Box(modifier = Modifier.fillMaxSize()) {
               when (selectedTab) {
                 TAB_PROVEEDORES -> ProveedoresScreen(
                   proveedores = proveedores,
                   aiConfigured = aiSettings.isConfigured,
                   isaacPosSyncedCount = isaacPosProductos.size,
-                  isaacPosWithStockCount = isaacPosProductos.count { it.stockActual > 0.0 },
                   isaacPosLastSyncMillis = isaacPosSettings.lastSyncMillis,
                   isaacPosSyncError = (isaacPosState as? IsaacPosSyncUiState.Error)?.message,
                   otaAvailableTag = otaAvailableTag,
@@ -229,6 +181,7 @@ fun MainNavigation(
                     viewModel.resetAiTestFeedback()
                     showAiSettingsDialog = true
                   },
+                  onOpenBusinessProfile = { showBusinessProfileDialog = true },
                   onOpenOtaDialog = { showOtaDialog = true },
                   onOpenBackupDialog = {
                     viewModel.resetBackupFeedback()
@@ -253,7 +206,11 @@ fun MainNavigation(
                     viewModel.startOrderForProveedor(id)
                     selectedTab = TAB_NUEVO_PEDIDO
                   },
-                  modifier = Modifier.padding(homePadding),
+                  onPrefillProviderAlerts = { id ->
+                    viewModel.prefillStockAlertsForProveedor(proveedorId = id, onlyOutOfStock = false)
+                    selectedTab = TAB_NUEVO_PEDIDO
+                  },
+                  modifier = Modifier.fillMaxSize(),
                 )
 
                 TAB_PRECIOS -> PreciosInteligenciaScreen(
@@ -276,7 +233,7 @@ fun MainNavigation(
                       }
                     }
                   },
-                  modifier = Modifier.padding(homePadding),
+                  modifier = Modifier.fillMaxSize(),
                 )
 
                 TAB_NUEVO_PEDIDO -> {
@@ -321,7 +278,7 @@ fun MainNavigation(
                     onPrefillOutOfStock = { viewModel.prefillLowStockForCurrentProveedor(onlyOutOfStock = true) },
                     onPrefillHabitual = { viewModel.prefillHabitualOrderForCurrentProveedor() },
                     onSearchProductsFts = { q, provId -> viewModel.searchProductsFts(query = q, proveedorId = provId, limit = 120) },
-                    modifier = Modifier.padding(homePadding),
+                    modifier = tabContentModifier,
                   )
                 }
 
@@ -330,9 +287,25 @@ fun MainNavigation(
                   openPendingPaymentsTrigger = openPendingPaymentsTrigger,
                   onOpenBusinessProfile = { showBusinessProfileDialog = true },
                   onOpenPedido = { id -> backStack.add(PedidoDetalleRoute(id)) },
-                  modifier = Modifier.padding(homePadding),
+                  modifier = Modifier.fillMaxSize(),
                 )
               }
+
+              FloatingCapsuleDock(
+                selectedTab = selectedTab,
+                orderBadgeCount = orderDraft.itemCount,
+                criticalAlertsCount = totalCriticalAlerts,
+                overduePaymentsCount = overdueCount,
+                onSelectTab = { selectedTab = it },
+                onQuickAction = {
+                  if (selectedTab == TAB_PROVEEDORES && totalCriticalAlerts > 0) {
+                    backStack.add(AlertasStockRoute(onlyOutOfStock = false))
+                  } else {
+                    selectedTab = TAB_NUEVO_PEDIDO
+                  }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+              )
             }
           }
 

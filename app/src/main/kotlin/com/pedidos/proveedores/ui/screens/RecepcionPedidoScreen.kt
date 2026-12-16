@@ -163,6 +163,9 @@ fun RecepcionPedidoScreen(
   Scaffold(
     topBar = {
       TopAppBar(
+        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+          containerColor = MaterialTheme.colorScheme.background,
+        ),
         title = {
           Column {
             Text(

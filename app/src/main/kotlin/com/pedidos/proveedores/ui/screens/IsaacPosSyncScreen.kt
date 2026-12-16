@@ -264,7 +264,10 @@ fun IsaacPosSyncScreen(
   Scaffold(
     topBar = {
       TopAppBar(
-        title = { Text("Proveedores de Isaac POS") },
+        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+          containerColor = MaterialTheme.colorScheme.background,
+        ),
+        title = { Text("Proveedores de Isaac POS", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -187,16 +188,17 @@ fun PreciosInteligenciaScreen(
 
   LazyColumn(
     modifier = modifier.fillMaxSize(),
-    contentPadding = PaddingValues(bottom = 20.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
+    contentPadding = PaddingValues(bottom = 112.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    // Hero ultracompacto: fila BCV + 3 KPIs que actúan directamente como pestañas activas (ahorra ~130.dp)
+    // Hero editorial OLED / Índigo con fila BCV + 3 KPIs-pestaña
     item {
       Box(
         modifier = Modifier
           .fillMaxWidth()
           .background(heroBrush)
-          .padding(horizontal = 12.dp, vertical = 10.dp),
+          .statusBarsPadding()
+          .padding(horizontal = 16.dp, vertical = 14.dp),
       ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Row(

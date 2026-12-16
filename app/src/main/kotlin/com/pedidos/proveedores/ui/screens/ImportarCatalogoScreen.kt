@@ -126,7 +126,10 @@ fun ImportarCatalogoScreen(
   Scaffold(
     topBar = {
       TopAppBar(
-        title = { Text("Importar catálogo") },
+        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+          containerColor = MaterialTheme.colorScheme.background,
+        ),
+        title = { Text("Importar catálogo", fontWeight = FontWeight.Bold) },
         navigationIcon = {
           IconButton(onClick = onCancel) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Cancelar")

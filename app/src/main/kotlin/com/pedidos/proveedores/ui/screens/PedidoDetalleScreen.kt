@@ -109,7 +109,10 @@ fun PedidoDetalleScreen(
   Scaffold(
     topBar = {
       TopAppBar(
-        title = { Text(ocTitle) },
+        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+          containerColor = MaterialTheme.colorScheme.background,
+        ),
+        title = { Text(ocTitle, fontWeight = FontWeight.Bold) },
         navigationIcon = {
           IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
@@ -140,8 +143,9 @@ fun PedidoDetalleScreen(
     ) {
       item {
         Card(
-          shape = RoundedCornerShape(16.dp),
+          shape = RoundedCornerShape(22.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

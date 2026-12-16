@@ -13,12 +13,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
@@ -222,22 +225,29 @@ fun NuevoPedidoScreen(
     }
   }
 
-  Column(modifier = modifier.fillMaxSize()) {
+  Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 6.dp),
+        .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Text(
-          text = if (draft.editingPedidoId != null) "Editando borrador" else "Nuevo pedido",
-          style = MaterialTheme.typography.titleLarge,
-          fontWeight = FontWeight.Bold,
-        )
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = if (draft.editingPedidoId != null) "Editando borrador" else "Armar Pedido",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = "Borrador guardado automáticamente",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
           if (latestPdf != null) {
             TextButton(
@@ -271,25 +281,26 @@ fun NuevoPedidoScreen(
       // Selector horizontal de proveedor
       LazyRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(top = 4.dp),
+        modifier = Modifier.padding(top = 6.dp),
       ) {
         items(proveedores, key = { it.proveedor.id }) { item ->
           FilterChip(
             selected = item.proveedor.id == selectedProv.id,
             onClick = { onSelectProveedor(item.proveedor.id) },
+            shape = CircleShape,
             label = { Text(item.proveedor.nombre, maxLines = 1, overflow = TextOverflow.Ellipsis) },
           )
         }
       }
 
-      Spacer(Modifier.height(4.dp))
+      Spacer(Modifier.height(6.dp))
 
-      // Buscador compacto
+      // Buscador editorial redondeado
       OutlinedTextField(
         value = searchQuery,
         onValueChange = { searchQuery = it },
         placeholder = { Text("Buscar en ${selectedProv.nombre}...") },
-        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(19.dp)) },
         trailingIcon = if (searchQuery.isNotEmpty()) {
           {
             IconButton(onClick = { searchQuery = "" }) {
@@ -298,7 +309,13 @@ fun NuevoPedidoScreen(
           }
         } else null,
         singleLine = true,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+          focusedContainerColor = MaterialTheme.colorScheme.surface,
+          unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+          focusedBorderColor = MaterialTheme.colorScheme.primary,
+          unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+        ),
         modifier = Modifier.fillMaxWidth(),
       )
 
@@ -400,16 +417,16 @@ fun NuevoPedidoScreen(
         val reached = (minUsd == null || currentUsd >= minUsd) && (minBultos == null || currentBultos >= minBultos)
         val barColor = if (reached) HealthyStockGreen else LowStockAmber
 
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         Surface(
-          color = barColor.copy(alpha = 0.10f),
-          shape = RoundedCornerShape(10.dp),
-          border = BorderStroke(1.dp, barColor.copy(alpha = 0.30f)),
+          color = MaterialTheme.colorScheme.surface,
+          shape = RoundedCornerShape(20.dp),
+          border = BorderStroke(1.dp, barColor.copy(alpha = 0.35f)),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             Row(
               modifier = Modifier.fillMaxWidth(),
@@ -456,10 +473,11 @@ fun NuevoPedidoScreen(
             LinearProgressIndicator(
               progress = { progress },
               color = barColor,
-              trackColor = barColor.copy(alpha = 0.20f),
+              trackColor = MaterialTheme.colorScheme.surfaceVariant,
               modifier = Modifier
                 .fillMaxWidth()
-                .height(5.dp),
+                .height(6.dp)
+                .clip(CircleShape),
             )
           }
         }
@@ -469,9 +487,9 @@ fun NuevoPedidoScreen(
     LazyColumn(
       modifier = Modifier
         .weight(1f)
-        .padding(horizontal = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
-      contentPadding = PaddingValues(bottom = 14.dp),
+        .padding(horizontal = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+      contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
     ) {
       if (provProducts.isEmpty()) {
         item {
@@ -594,16 +612,20 @@ fun NuevoPedidoScreen(
       }
     }
 
-    // Barra inferior fija con totales y botón WhatsApp
+    // Tarjeta inferior editorial con totales y botones de envío (flotando limpia sobre el Dock)
     Surface(
-      tonalElevation = 4.dp,
-      shadowElevation = 8.dp,
-      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(22.dp),
+      color = MaterialTheme.colorScheme.surface,
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+      shadowElevation = 4.dp,
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 6.dp),
     ) {
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 10.dp),
+          .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Row(
@@ -695,10 +717,10 @@ private fun ProductOrderCard(
 ) {
   val isSelected = quantity > 0.0
   Card(
-    shape = RoundedCornerShape(12.dp),
+    shape = RoundedCornerShape(20.dp),
     colors = CardDefaults.cardColors(
       containerColor = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
       } else {
         MaterialTheme.colorScheme.surface
       }
@@ -715,7 +737,7 @@ private fun ProductOrderCard(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 10.dp, vertical = 8.dp),
+        .padding(horizontal = 13.dp, vertical = 11.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       if (!producto.imagenRuta.isNullOrBlank()) {

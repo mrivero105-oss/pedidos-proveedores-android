@@ -47,6 +47,9 @@ fun VisorTextoScreen(
   Scaffold(
     topBar = {
       TopAppBar(
+        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+          containerColor = MaterialTheme.colorScheme.background,
+        ),
         title = {
           Text(
             text = titulo,

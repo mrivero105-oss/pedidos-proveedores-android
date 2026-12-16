@@ -199,9 +199,12 @@ fun ConciliarCatalogoScreen(
   Scaffold(
     topBar = {
       TopAppBar(
+        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+          containerColor = MaterialTheme.colorScheme.background,
+        ),
         title = {
           Column {
-            Text("Conciliar con Isaac POS", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Conciliar con Isaac POS", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
               text = proveedor.nombre,
               style = MaterialTheme.typography.bodySmall,
