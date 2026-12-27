@@ -69,6 +69,7 @@ import com.pedidos.proveedores.domain.model.IsaacPosProducto
 import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.Proveedor
 import com.pedidos.proveedores.domain.model.ProveedorResumen
+import com.pedidos.proveedores.domain.model.SyncHeartbeat
 import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.IsaacPosSyncUiState
 import com.pedidos.proveedores.ui.components.ProveedorFormDialog
@@ -105,9 +106,12 @@ fun IsaacPosSyncScreen(
   posProducts: List<IsaacPosProducto>,
   localProveedores: List<ProveedorResumen>,
   localProductos: List<Producto>,
+  syncHeartbeat: SyncHeartbeat? = null,
   onBack: () -> Unit,
   onSaveSettings: (url: String, apiKey: String, lowStock: Double) -> Unit,
   onTestConnection: (url: String, apiKey: String) -> Unit,
+  onSignInAuth: (url: String, apiKey: String, email: String, password: String) -> Unit = { _, _, _, _ -> },
+  onSignOutAuth: () -> Unit = {},
   onSyncNow: () -> Unit,
   onSyncLocalAssignmentsToServer: () -> Unit = {},
   onAssignToProveedor: (proveedorId: Long, products: List<IsaacPosProducto>, syncToServer: Boolean) -> Unit,
@@ -348,6 +352,26 @@ fun IsaacPosSyncScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
+              if (syncHeartbeat != null && syncHeartbeat.lastRunAtMillis > 0L) {
+                val ageMin = ((System.currentTimeMillis() - syncHeartbeat.lastRunAtMillis) / 60_000L).coerceAtLeast(0L)
+                val isError = syncHeartbeat.status.equals("error", ignoreCase = true)
+                val hbColor = when {
+                  isError -> Color(0xFFDC2626)
+                  ageMin <= 30L -> HealthyStockGreen
+                  else -> LowStockAmber
+                }
+                val hbLabel = when {
+                  isError -> "PC con error hace ${ageMin}m: ${syncHeartbeat.message.take(45)}"
+                  ageMin <= 1L -> "PC activo hace <1 min (${syncHeartbeat.productsSynced} prod.)"
+                  else -> "PC activo hace ${ageMin} min (${syncHeartbeat.productsSynced} prod.)"
+                }
+                Text(
+                  text = hbLabel,
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = hbColor,
+                )
+              }
             }
             Button(
               onClick = {
@@ -734,6 +758,8 @@ fun IsaacPosSyncScreen(
       testFeedback = feedbackInfo?.first,
       testFeedbackIsError = feedbackInfo?.second ?: false,
       onTest = onTestConnection,
+      onSignInAuth = onSignInAuth,
+      onSignOutAuth = onSignOutAuth,
       onSave = { url, key, low ->
         onSaveSettings(url, key, low)
         showConfigDialog = false
@@ -870,6 +896,8 @@ private fun IsaacPosConfigDialog(
   testFeedback: String?,
   testFeedbackIsError: Boolean = false,
   onTest: (url: String, apiKey: String) -> Unit,
+  onSignInAuth: (url: String, apiKey: String, email: String, password: String) -> Unit = { _, _, _, _ -> },
+  onSignOutAuth: () -> Unit = {},
   onSave: (url: String, apiKey: String, lowStock: Double) -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -879,6 +907,8 @@ private fun IsaacPosConfigDialog(
     mutableStateOf(PriceParser.formatQuantity(currentSettings.lowStockThreshold))
   }
   var showKey by remember { mutableStateOf(false) }
+  var authEmail by remember(currentSettings.authEmail) { mutableStateOf(currentSettings.authEmail) }
+  var authPassword by remember { mutableStateOf("") }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -934,6 +964,45 @@ private fun IsaacPosConfigDialog(
             style = MaterialTheme.typography.bodySmall,
             color = if (testFeedbackIsError) MaterialTheme.colorScheme.error else HealthyStockGreen,
           )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+          text = if (currentSettings.hasAuthSession) {
+            "Sesión Supabase Auth activa: ${currentSettings.authEmail}"
+          } else {
+            "Sesión Supabase Auth (opcional, para cerrar acceso anon):"
+          },
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = if (currentSettings.hasAuthSession) HealthyStockGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (currentSettings.hasAuthSession) {
+          OutlinedButton(onClick = onSignOutAuth, modifier = Modifier.fillMaxWidth()) {
+            Text("Cerrar sesión Auth")
+          }
+        } else {
+          OutlinedTextField(
+            value = authEmail,
+            onValueChange = { authEmail = it },
+            label = { Text("Correo Auth (opcional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          OutlinedTextField(
+            value = authPassword,
+            onValueChange = { authPassword = it },
+            label = { Text("Contraseña Auth") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+          )
+          OutlinedButton(
+            onClick = { onSignInAuth(url, apiKey, authEmail, authPassword) },
+            enabled = url.isNotBlank() && apiKey.isNotBlank() && authEmail.isNotBlank() && authPassword.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("Iniciar sesión Auth")
+          }
         }
       }
     },

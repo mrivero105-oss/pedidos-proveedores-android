@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.Button
@@ -82,6 +83,10 @@ fun ProveedoresScreen(
   isaacPosSyncError: String?,
   otaAvailableTag: String?,
   themeMode: AppThemeMode,
+  remindersEnabled: Boolean = false,
+  onToggleReminders: (Boolean) -> Unit = {},
+  onSendTestReminder: () -> Unit = {},
+  onOpenBarcodeScanner: () -> Unit = {},
   onCycleTheme: () -> Unit,
   onOpenAiSettings: () -> Unit,
   onOpenBusinessProfile: () -> Unit,
@@ -202,6 +207,22 @@ fun ProveedoresScreen(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Surface(
+            onClick = onOpenBarcodeScanner,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.size(40.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Rounded.QrCodeScanner,
+                contentDescription = "Escanear código de barras EAN",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(19.dp),
+              )
+            }
+          }
           val themeIcon = when (themeMode) {
             AppThemeMode.DARK -> Icons.Rounded.LightMode
             AppThemeMode.LIGHT -> Icons.Rounded.DarkMode
@@ -607,6 +628,9 @@ fun ProveedoresScreen(
       aiConfigured = aiConfigured,
       otaAvailableTag = otaAvailableTag,
       themeMode = themeMode,
+      remindersEnabled = remindersEnabled,
+      onToggleReminders = onToggleReminders,
+      onSendTestReminder = onSendTestReminder,
       onOpenIsaacPos = onOpenIsaacPos,
       onOpenAiSettings = onOpenAiSettings,
       onOpenBusinessProfile = onOpenBusinessProfile,

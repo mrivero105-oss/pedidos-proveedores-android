@@ -1,8 +1,9 @@
 package com.pedidos.proveedores.domain.parser
 
 import com.pedidos.proveedores.domain.model.ProductoImportado
-import org.w3c.dom.Element
+import org.xml.sax.Attributes
 import org.xml.sax.InputSource
+import org.xml.sax.helpers.DefaultHandler
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -11,13 +12,12 @@ import java.io.StringReader
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.zip.ZipInputStream
-import javax.xml.parsers.DocumentBuilder
-import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.parsers.SAXParserFactory
 
 /**
- * Lector nativo y liviano de libros Excel (.xlsx / OpenXML) sin dependencias pesadas.
- * Lee sharedStrings.xml, workbook.xml, relaciones y todas las hojas de cálculo,
- * respetando referencias de columnas (A..ZZ) para no desfasar celdas vacías.
+ * Lector streaming nativo y liviano de libros Excel (.xlsx / OpenXML) mediante SAX.
+ * Evita cargar árboles DOM en RAM (previniendo OOM en catálogos grandes), protege contra XXE
+ * y funciona de forma idéntica en Android API 26–36 y tests JVM.
  */
 object XlsxCatalogParser {
 
@@ -144,8 +144,8 @@ object XlsxCatalogParser {
     return out.toByteArray()
   }
 
-  private fun createSecureDocumentBuilder(): DocumentBuilder {
-    val factory = DocumentBuilderFactory.newInstance().apply {
+  private fun parseWithSecureSax(xmlBytes: ByteArray, handler: DefaultHandler) {
+    val factory = SAXParserFactory.newInstance().apply {
       isNamespaceAware = false
       listOf(
         "http://apache.org/xml/features/disallow-doctype-decl" to true,
@@ -155,27 +155,50 @@ object XlsxCatalogParser {
       ).forEach { (feature, value) ->
         runCatching { setFeature(feature, value) }
       }
-      isExpandEntityReferences = false
     }
-    return factory.newDocumentBuilder().apply {
-      setEntityResolver { _, _ -> InputSource(StringReader("")) }
-    }
+    val reader = factory.newSAXParser().xmlReader
+    reader.entityResolver = org.xml.sax.EntityResolver { _, _ -> InputSource(StringReader("")) }
+    reader.contentHandler = handler
+    reader.parse(InputSource(ByteArrayInputStream(xmlBytes)))
   }
 
+  private fun localName(qName: String?): String =
+    qName?.substringAfter(':').orEmpty()
+
   private fun parseSharedStrings(xmlBytes: ByteArray): List<String> {
-    val doc = createSecureDocumentBuilder()
-      .parse(ByteArrayInputStream(xmlBytes))
-    val siNodes = doc.getElementsByTagName("si")
-    val strings = ArrayList<String>(siNodes.length)
-    for (i in 0 until siNodes.length) {
-      val siElement = siNodes.item(i) as? Element ?: continue
-      val tNodes = siElement.getElementsByTagName("t")
-      val sb = StringBuilder()
-      for (j in 0 until tNodes.length) {
-        sb.append(tNodes.item(j).textContent.orEmpty())
+    val strings = ArrayList<String>()
+    val handler = object : DefaultHandler() {
+      private var inSi = false
+      private var inT = false
+      private var inRPh = false
+      private val current = StringBuilder()
+
+      override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes?) {
+        when (localName(qName)) {
+          "si" -> { inSi = true; current.clear() }
+          "rPh" -> if (inSi) inRPh = true
+          "t" -> if (inSi && !inRPh) inT = true
+        }
       }
-      strings.add(sb.toString())
+
+      override fun characters(ch: CharArray, start: Int, length: Int) {
+        if (inSi && inT) current.appendRange(ch, start, start + length)
+      }
+
+      override fun endElement(uri: String?, localName: String?, qName: String?) {
+        when (localName(qName)) {
+          "t" -> inT = false
+          "rPh" -> inRPh = false
+          "si" -> {
+            if (inSi) {
+              strings.add(current.toString())
+              inSi = false
+            }
+          }
+        }
+      }
     }
+    parseWithSecureSax(xmlBytes, handler)
     return strings
   }
 
@@ -185,34 +208,41 @@ object XlsxCatalogParser {
 
     if (workbookBytes != null && relsBytes != null) {
       val relMap = mutableMapOf<String, String>()
-      val relDoc = createSecureDocumentBuilder()
-        .parse(ByteArrayInputStream(relsBytes))
-      val relNodes = relDoc.getElementsByTagName("Relationship")
-      for (i in 0 until relNodes.length) {
-        val el = relNodes.item(i) as? Element ?: continue
-        val id = el.getAttribute("Id")
-        val target = el.getAttribute("Target").replace("\\", "/").removePrefix("/")
-        val fullPath = if (target.startsWith("xl/")) target else "xl/$target"
-        if (id.isNotBlank()) relMap[id] = fullPath
-      }
+      parseWithSecureSax(
+        relsBytes,
+        object : DefaultHandler() {
+          override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes?) {
+            if (localName(qName) == "Relationship" && attributes != null) {
+              val id = attributes.getValue("Id").orEmpty()
+              val target = attributes.getValue("Target").orEmpty().replace("\\", "/").removePrefix("/")
+              val fullPath = if (target.startsWith("xl/")) target else "xl/$target"
+              if (id.isNotBlank()) relMap[id] = fullPath
+            }
+          }
+        },
+      )
 
-      val wbDoc = createSecureDocumentBuilder()
-        .parse(ByteArrayInputStream(workbookBytes))
-      val sheetNodes = wbDoc.getElementsByTagName("sheet")
       val result = mutableListOf<Pair<String, String>>()
-      for (i in 0 until sheetNodes.length) {
-        val el = sheetNodes.item(i) as? Element ?: continue
-        val name = el.getAttribute("name").ifBlank { "Hoja ${i + 1}" }
-        val rId = el.getAttribute("r:id").ifBlank { el.getAttribute("id") }
-        val path = relMap[rId]
-        if (path != null && entries.containsKey(path)) {
-          result.add(name to path)
-        }
-      }
+      var sheetIdx = 0
+      parseWithSecureSax(
+        workbookBytes,
+        object : DefaultHandler() {
+          override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes?) {
+            if (localName(qName) == "sheet" && attributes != null) {
+              sheetIdx++
+              val name = attributes.getValue("name")?.takeIf { it.isNotBlank() } ?: "Hoja $sheetIdx"
+              val rId = attributes.getValue("r:id") ?: attributes.getValue("id").orEmpty()
+              val path = relMap[rId]
+              if (path != null && entries.containsKey(path)) {
+                result.add(name to path)
+              }
+            }
+          }
+        },
+      )
       if (result.isNotEmpty()) return result
     }
 
-    // Fallback: cualquier hoja xl/worksheets/sheet*.xml ordenada alfabéticamente
     return entries.keys
       .filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
       .sorted()
@@ -220,71 +250,84 @@ object XlsxCatalogParser {
   }
 
   private fun parseWorksheet(xmlBytes: ByteArray, sharedStrings: List<String>): List<List<String>> {
-    val doc = createSecureDocumentBuilder()
-      .parse(ByteArrayInputStream(xmlBytes))
-    val rowNodes = doc.getElementsByTagName("row")
     val rows = mutableListOf<List<String>>()
+    val handler = object : DefaultHandler() {
+      private var inRow = false
+      private var inCell = false
+      private var inValue = false
+      private var inText = false
+      private var cellType = ""
+      private var cellColIdx = 0
+      private var fallbackCol = 0
+      private var maxCol = -1
+      private val cellBuffer = StringBuilder()
+      private val cellsByCol = mutableMapOf<Int, String>()
 
-    for (i in 0 until rowNodes.length) {
-      val rowEl = rowNodes.item(i) as? Element ?: continue
-      val cellNodes = rowEl.getElementsByTagName("c")
-      if (cellNodes.length == 0) continue
-
-      val cellsByCol = mutableMapOf<Int, String>()
-      var maxCol = -1
-      var fallbackCol = 0
-
-      for (j in 0 until cellNodes.length) {
-        val cellEl = cellNodes.item(j) as? Element ?: continue
-        val ref = cellEl.getAttribute("r")
-        val colIdx = if (ref.isNotBlank()) columnRefToIndex(ref) else fallbackCol
-        fallbackCol = colIdx + 1
-        if (colIdx >= MAX_COLUMNS_PER_ROW) continue
-
-        val value = extractCellValue(cellEl, sharedStrings).trim()
-        if (value.isNotEmpty()) {
-          cellsByCol[colIdx] = value
-          if (colIdx > maxCol) maxCol = colIdx
+      override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes?) {
+        when (localName(qName)) {
+          "row" -> {
+            inRow = true
+            cellsByCol.clear()
+            maxCol = -1
+            fallbackCol = 0
+          }
+          "c" -> if (inRow) {
+            inCell = true
+            cellType = attributes?.getValue("t").orEmpty()
+            val ref = attributes?.getValue("r").orEmpty()
+            cellColIdx = if (ref.isNotBlank()) columnRefToIndex(ref) else fallbackCol
+            fallbackCol = cellColIdx + 1
+            cellBuffer.clear()
+          }
+          "v" -> if (inCell) { inValue = true; cellBuffer.clear() }
+          "t" -> if (inCell && cellType == "inlineStr") { inText = true }
         }
       }
 
-      if (maxCol >= 0 && cellsByCol.isNotEmpty()) {
-        val rowList = (0..maxCol).map { col -> cellsByCol[col].orEmpty() }
-        rows.add(rowList)
+      override fun characters(ch: CharArray, start: Int, length: Int) {
+        if (inValue || inText) {
+          cellBuffer.appendRange(ch, start, start + length)
+        }
       }
-    }
 
-    return rows
-  }
-
-  private fun extractCellValue(cellEl: Element, sharedStrings: List<String>): String {
-    val type = cellEl.getAttribute("t")
-    return when (type) {
-      "s" -> {
-        val idx = firstChildText(cellEl, "v")?.trim()?.toIntOrNull()
-        if (idx != null && idx in sharedStrings.indices) sharedStrings[idx] else ""
-      }
-      "inlineStr" -> {
-        val tNodes = cellEl.getElementsByTagName("t")
-        buildString {
-          for (i in 0 until tNodes.length) {
-            append(tNodes.item(i).textContent.orEmpty())
+      override fun endElement(uri: String?, localName: String?, qName: String?) {
+        when (localName(qName)) {
+          "v" -> inValue = false
+          "t" -> inText = false
+          "c" -> if (inCell) {
+            if (cellColIdx < MAX_COLUMNS_PER_ROW) {
+              val raw = cellBuffer.toString()
+              val resolved = when (cellType) {
+                "s" -> {
+                  val idx = raw.trim().toIntOrNull()
+                  if (idx != null && idx in sharedStrings.indices) sharedStrings[idx] else ""
+                }
+                "inlineStr", "str", "e" -> raw
+                "b" -> if (raw.trim() == "1") "Sí" else "No"
+                else -> formatOpenXmlNumericValue(raw)
+              }.trim()
+              if (resolved.isNotEmpty()) {
+                cellsByCol[cellColIdx] = resolved
+                if (cellColIdx > maxCol) maxCol = cellColIdx
+              }
+            }
+            inCell = false
+            inValue = false
+            inText = false
+          }
+          "row" -> if (inRow) {
+            if (maxCol >= 0 && cellsByCol.isNotEmpty()) {
+              rows.add((0..maxCol).map { col -> cellsByCol[col].orEmpty() })
+            }
+            inRow = false
           }
         }
       }
-      "b" -> if (firstChildText(cellEl, "v")?.trim() == "1") "Sí" else "No"
-      "str", "e" -> firstChildText(cellEl, "v").orEmpty()
-      else -> formatOpenXmlNumericValue(firstChildText(cellEl, "v").orEmpty())
     }
+    parseWithSecureSax(xmlBytes, handler)
+    return rows
   }
 
-  /**
-   * Normaliza valores numéricos crudos `<v>` de OpenXML (ECMA-376, siempre con punto decimal y sin miles):
-   * - Evita notación científica en códigos EAN-13 (ej. `7.59123456789E12` -> `"7591234567890"`).
-   * - Redondea fórmulas IEEE-754 largas (ej. `13.348965517241379` -> `"13.3490"`).
-   * - Si tiene exactamente 3 decimales (ej. `1.375`), añade 4.º decimal cero (`"1.3750"`) para que
-   *   `PriceParser` jamás confunda el punto decimal OpenXML con un separador de miles regional.
-   */
   internal fun formatOpenXmlNumericValue(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return ""
@@ -305,11 +348,6 @@ object XlsxCatalogParser {
       return rounded.setScale(4, RoundingMode.HALF_UP).toPlainString()
     }
     return rounded.toPlainString()
-  }
-
-  private fun firstChildText(parent: Element, tagName: String): String? {
-    val nodes = parent.getElementsByTagName(tagName)
-    return if (nodes.length > 0) nodes.item(0).textContent else null
   }
 
   internal fun columnRefToIndex(cellRef: String): Int {

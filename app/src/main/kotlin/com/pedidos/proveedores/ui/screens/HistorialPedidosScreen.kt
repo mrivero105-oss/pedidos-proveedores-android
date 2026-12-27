@@ -23,6 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Business
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -70,10 +73,12 @@ fun HistorialPedidosScreen(
   pedidos: List<Pedido>,
   openPendingPaymentsTrigger: Int = 0,
   onOpenBusinessProfile: () -> Unit = {},
+  onExportPayables: (isXlsx: Boolean) -> Unit = {},
   onOpenPedido: (Long) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var selectedFilter by remember { mutableStateOf(HistorialFilter.TODOS) }
+  var showExportMenu by remember { mutableStateOf(false) }
 
   LaunchedEffect(openPendingPaymentsTrigger) {
     if (openPendingPaymentsTrigger > 0) {
@@ -141,6 +146,28 @@ fun HistorialPedidosScreen(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
+        if (pedidos.isNotEmpty()) {
+          Box {
+            IconButton(onClick = { showExportMenu = true }, modifier = Modifier.size(36.dp)) {
+              Icon(
+                Icons.Rounded.FileDownload,
+                contentDescription = "Exportar cuentas por pagar",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+            DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
+              DropdownMenuItem(
+                text = { Text("Exportar Cuentas por Pagar (Excel .xlsx)") },
+                onClick = { showExportMenu = false; onExportPayables(true) },
+              )
+              DropdownMenuItem(
+                text = { Text("Exportar Cuentas por Pagar (CSV)") },
+                onClick = { showExportMenu = false; onExportPayables(false) },
+              )
+            }
+          }
+        }
         IconButton(onClick = onOpenBusinessProfile, modifier = Modifier.size(36.dp)) {
           Icon(
             Icons.Rounded.Business,

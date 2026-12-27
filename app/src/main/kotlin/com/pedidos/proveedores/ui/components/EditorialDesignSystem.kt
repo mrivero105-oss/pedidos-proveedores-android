@@ -43,7 +43,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -399,6 +401,9 @@ fun ToolsBottomSheet(
   aiConfigured: Boolean,
   otaAvailableTag: String?,
   themeMode: AppThemeMode,
+  remindersEnabled: Boolean = false,
+  onToggleReminders: (Boolean) -> Unit = {},
+  onSendTestReminder: () -> Unit = {},
   onOpenIsaacPos: () -> Unit,
   onOpenAiSettings: () -> Unit,
   onOpenBusinessProfile: () -> Unit,
@@ -498,6 +503,54 @@ fun ToolsBottomSheet(
         subtitle = themeSubtitle,
         onClick = onCycleTheme,
       )
+
+      Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            modifier = Modifier.size(38.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Rounded.NotificationsActive,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Recordatorios diarios (8:00 AM)",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text = "Días de pedido, vencimientos y agotados",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          if (remindersEnabled) {
+            TextButton(onClick = onSendTestReminder) { Text("Probar") }
+          }
+          Switch(
+            checked = remindersEnabled,
+            onCheckedChange = onToggleReminders,
+          )
+        }
+      }
     }
   }
 }

@@ -10,9 +10,15 @@ data class IsaacPosSettings(
   val publishableKey: String = "",
   val lowStockThreshold: Double = 5.0,
   val lastSyncMillis: Long? = null,
+  val authEmail: String = "",
+  val authAccessToken: String = "",
+  val authRefreshToken: String = "",
 ) {
   val isConfigured: Boolean
     get() = supabaseUrl.isNotBlank() && publishableKey.isNotBlank()
+
+  val hasAuthSession: Boolean
+    get() = authAccessToken.isNotBlank()
 
   companion object {
     const val DEFAULT_SUPABASE_URL = "https://puvqiipussyktfmgafgv.supabase.co"
@@ -44,6 +50,10 @@ class IsaacPosSettingsStore(context: Context) {
     } else {
       prefs.getFloat(KEY_LOW_STOCK, 5f).toDouble()
     }
+    val rawAccess = prefs.getString(KEY_AUTH_ACCESS, "").orEmpty()
+    val plainAccess = SecureSecretBox.decrypt(rawAccess)
+    val rawRefresh = prefs.getString(KEY_AUTH_REFRESH, "").orEmpty()
+    val plainRefresh = SecureSecretBox.decrypt(rawRefresh)
     return IsaacPosSettings(
       supabaseUrl = prefs.getString(KEY_URL, IsaacPosSettings.DEFAULT_SUPABASE_URL)
         ?.takeIf { it.isNotBlank() }
@@ -51,7 +61,33 @@ class IsaacPosSettingsStore(context: Context) {
       publishableKey = plainKey,
       lowStockThreshold = threshold,
       lastSyncMillis = lastSync,
+      authEmail = prefs.getString(KEY_AUTH_EMAIL, "").orEmpty(),
+      authAccessToken = plainAccess,
+      authRefreshToken = plainRefresh,
     )
+  }
+
+  fun saveAuthSession(email: String, accessToken: String, refreshToken: String) {
+    val encAccess = if (accessToken.isNotBlank()) SecureSecretBox.encryptChecked(accessToken).getOrThrow() else ""
+    val encRefresh = if (refreshToken.isNotBlank()) SecureSecretBox.encryptChecked(refreshToken).getOrThrow() else ""
+    prefs.edit()
+      .putString(KEY_AUTH_EMAIL, email.trim())
+      .putString(KEY_AUTH_ACCESS, encAccess)
+      .putString(KEY_AUTH_REFRESH, encRefresh)
+      .apply()
+    _settings.value = _settings.value.copy(
+      authEmail = email.trim(),
+      authAccessToken = accessToken,
+      authRefreshToken = refreshToken,
+    )
+  }
+
+  fun clearAuthSession() {
+    prefs.edit()
+      .remove(KEY_AUTH_ACCESS)
+      .remove(KEY_AUTH_REFRESH)
+      .apply()
+    _settings.value = _settings.value.copy(authAccessToken = "", authRefreshToken = "")
   }
 
   fun save(supabaseUrl: String, publishableKey: String, lowStockThreshold: Double = 5.0) {
@@ -94,5 +130,8 @@ class IsaacPosSettingsStore(context: Context) {
     private const val KEY_LOW_STOCK = "low_stock_threshold"
     private const val KEY_LOW_STOCK_BITS = "low_stock_threshold_bits"
     private const val KEY_LAST_SYNC = "last_sync_millis"
+    private const val KEY_AUTH_EMAIL = "supabase_auth_email"
+    private const val KEY_AUTH_ACCESS = "supabase_auth_access_token"
+    private const val KEY_AUTH_REFRESH = "supabase_auth_refresh_token"
   }
 }

@@ -143,6 +143,7 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
     createV6PerformanceObjects(db, rebuildFts = false)
     createV7DeliveryComparisonObjects(db)
     createV9IntegrityObjects(db)
+    createV10MultiDraftAndPaymentsObjects(db)
   }
 
   override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -205,6 +206,11 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
       db.execSQL("ALTER TABLE pedidos ADD COLUMN moneda TEXT NOT NULL DEFAULT 'USD'")
       db.execSQL("ALTER TABLE pedidos ADD COLUMN tasa_aplicada_bs REAL")
       createV9IntegrityObjects(db)
+    }
+    if (oldVersion < 10) {
+      // Multi-borrador por proveedor + historial de abonos/pagos parciales con comprobante
+      createV10MultiDraftAndPaymentsObjects(db)
+      migrateLegacyDraftAndPaymentsToV10(db)
     }
   }
 
@@ -526,8 +532,68 @@ class PedidosDbHelper(context: Context) : SQLiteOpenHelper(
     db.execSQL("CREATE INDEX IF NOT EXISTS idx_isaac_cache_stock ON isaac_pos_cache(stock_actual)")
   }
 
+  private fun createV10MultiDraftAndPaymentsObjects(db: SQLiteDatabase) {
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS order_drafts (
+        proveedor_id INTEGER PRIMARY KEY,
+        draft_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+      """.trimIndent()
+    )
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS pedido_pagos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pedido_id INTEGER NOT NULL,
+        monto REAL NOT NULL CHECK (monto > 0),
+        moneda TEXT NOT NULL DEFAULT 'USD',
+        tasa_bcv REAL,
+        metodo TEXT NOT NULL DEFAULT 'Transferencia',
+        referencia TEXT NOT NULL DEFAULT '',
+        comprobante_ruta TEXT,
+        registrado_en INTEGER NOT NULL,
+        notas TEXT NOT NULL DEFAULT '',
+        FOREIGN KEY (pedido_id) REFERENCES pedidos(id) ON DELETE CASCADE
+      )
+      """.trimIndent()
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS idx_pedido_pagos_pedido ON pedido_pagos(pedido_id, registrado_en DESC)")
+  }
+
+  private fun migrateLegacyDraftAndPaymentsToV10(db: SQLiteDatabase) {
+    // 1. Migrar borrador único heredado (order_draft id=1) a order_drafts
+    runCatching {
+      db.rawQuery("SELECT draft_json, updated_at FROM order_draft WHERE id = 1", null).use { c ->
+        if (c.moveToFirst()) {
+          val raw = c.getString(0)
+          val updatedAt = c.getLong(1)
+          val matchProvId = Regex(""""proveedorId"\s*:\s*(\d+)""").find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+          db.execSQL(
+            "INSERT OR IGNORE INTO order_drafts (proveedor_id, draft_json, updated_at) VALUES (?, ?, ?)",
+            arrayOf(matchProvId, raw, updatedAt),
+          )
+        }
+      }
+    }
+    // 2. Migrar pagos agregados previos en pedidos (monto_pagado > 0) a filas de pedido_pagos
+    runCatching {
+      db.execSQL(
+        """
+        INSERT INTO pedido_pagos (pedido_id, monto, moneda, tasa_bcv, metodo, referencia, registrado_en, notas)
+        SELECT id, monto_pagado, COALESCE(NULLIF(moneda, ''), 'USD'), tasa_aplicada_bs,
+               'Pago registrado', '', COALESCE(enviado_en, creado_en), 'Migrado automáticamente desde v9'
+        FROM pedidos
+        WHERE monto_pagado > 0
+          AND NOT EXISTS (SELECT 1 FROM pedido_pagos pp WHERE pp.pedido_id = pedidos.id)
+        """.trimIndent()
+      )
+    }
+  }
+
   companion object {
     const val DATABASE_NAME = "pedidos_proveedores.db"
-    const val DATABASE_VERSION = 9
+    const val DATABASE_VERSION = 10
   }
 }

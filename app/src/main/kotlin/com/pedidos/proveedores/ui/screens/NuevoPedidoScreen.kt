@@ -30,13 +30,16 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -94,7 +97,10 @@ fun NuevoPedidoScreen(
   currentPedidoPreview: Pedido?,
   lowStockThreshold: Double = 5.0,
   posMinStockById: Map<String, Double> = emptyMap(),
+  draftCountsByProveedor: Map<Long, Int> = emptyMap(),
   onSelectProveedor: (Long) -> Unit,
+  onOpenBarcodeScanner: () -> Unit = {},
+  onOpenVoiceOrder: () -> Unit = {},
   onIncrementProduct: (Producto) -> Unit,
   onDecrementProduct: (Producto) -> Unit,
   onSelectProductFraction: (Producto, OrderFraction) -> Unit,
@@ -119,6 +125,7 @@ fun NuevoPedidoScreen(
   var onlyOutOfStock by remember { mutableStateOf(false) }
   var onlyLowStock by remember { mutableStateOf(false) }
   var showManualDialog by remember { mutableStateOf(false) }
+  var showClearConfirm by remember { mutableStateOf(false) }
   var quantityDialogProduct by remember { mutableStateOf<Producto?>(null) }
 
   if (proveedores.isEmpty()) {
@@ -252,6 +259,18 @@ fun NuevoPedidoScreen(
           )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
+          IconButton(
+            onClick = onOpenBarcodeScanner,
+            modifier = Modifier.size(34.dp),
+          ) {
+            Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Escanear EAN", modifier = Modifier.size(19.dp))
+          }
+          IconButton(
+            onClick = onOpenVoiceOrder,
+            modifier = Modifier.size(34.dp),
+          ) {
+            Icon(Icons.Rounded.Mic, contentDescription = "Dictar pedido por voz", modifier = Modifier.size(19.dp))
+          }
           if (latestPdf != null) {
             TextButton(
               onClick = { onOpenPdf(latestPdf.rutaLocal, latestPdf.nombreArchivo) },
@@ -272,7 +291,7 @@ fun NuevoPedidoScreen(
           }
           if (draft.itemCount > 0) {
             TextButton(
-              onClick = onClearDraft,
+              onClick = { showClearConfirm = true },
               contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
             ) {
               Text("Limpiar", style = MaterialTheme.typography.labelMedium)
@@ -281,19 +300,40 @@ fun NuevoPedidoScreen(
         }
       }
 
-      // Selector horizontal de proveedor
+      // Selector horizontal de proveedor (con contador de borradores guardados por proveedor)
       LazyRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.padding(top = 6.dp),
       ) {
         items(proveedores, key = { it.proveedor.id }) { item ->
+          val draftCnt = draftCountsByProveedor[item.proveedor.id] ?: 0
+          val chipText = if (draftCnt > 0) "${item.proveedor.nombre} ($draftCnt)" else item.proveedor.nombre
           FilterChip(
             selected = item.proveedor.id == selectedProv.id,
             onClick = { onSelectProveedor(item.proveedor.id) },
             shape = CircleShape,
-            label = { Text(item.proveedor.nombre, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            label = { Text(chipText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
           )
         }
+      }
+
+      if (showClearConfirm) {
+        AlertDialog(
+          onDismissRequest = { showClearConfirm = false },
+          title = { Text("Limpiar borrador") },
+          text = { Text("Se quitarán los ${draft.itemCount} ítem(s) del borrador de ${selectedProv.nombre}.") },
+          confirmButton = {
+            Button(
+              onClick = {
+                showClearConfirm = false
+                onClearDraft()
+              }
+            ) { Text("Limpiar") }
+          },
+          dismissButton = {
+            TextButton(onClick = { showClearConfirm = false }) { Text("Cancelar") }
+          },
+        )
       }
 
       Spacer(Modifier.height(6.dp))

@@ -5,6 +5,14 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Requerido para lanzar el instalador nativo de Android tras descargar un APK OTA -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Opcional: escáner de código de barras EAN, foto de factura y dictado de pedido por voz -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Opcional: recordatorios diarios de pedidos a proveedores y pagos vencidos -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <queries>
         <package android:name="com.whatsapp" />

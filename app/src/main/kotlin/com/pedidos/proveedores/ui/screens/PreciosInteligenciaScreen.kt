@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
@@ -37,6 +38,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -110,10 +113,12 @@ fun PreciosInteligenciaScreen(
   onUpdateMinSavingsPercent: (Double) -> Unit,
   onUpdateProductPackTax: (productoId: Long, unidadesPorEmpaque: Double?, esGravado: Boolean?) -> Unit,
   onCreateOptimalDrafts: (OptimalOrderPlan) -> Unit,
+  onExportCostVariations: (isXlsx: Boolean) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var selectedSubTab by rememberSaveable { mutableIntStateOf(SUBTAB_COMPARADOR) }
   var searchQuery by remember { mutableStateOf("") }
+  var showExportMenu by remember { mutableStateOf(false) }
   var changeFilter by rememberSaveable { mutableIntStateOf(CHANGE_FILTER_TODAS) }
   var onlyLowStockOptimal by rememberSaveable { mutableStateOf(true) }
 
@@ -245,6 +250,29 @@ fun PreciosInteligenciaScreen(
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                   )
+                }
+              }
+              if (summary.priceChanges.isNotEmpty()) {
+                Box {
+                  Surface(
+                    color = Color.White.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.clickable { showExportMenu = true },
+                  ) {
+                    Box(modifier = Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
+                      Icon(Icons.Rounded.FileDownload, contentDescription = "Exportar variaciones", tint = Color.White, modifier = Modifier.size(17.dp))
+                    }
+                  }
+                  DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
+                    DropdownMenuItem(
+                      text = { Text("Exportar variaciones (Excel .xlsx)") },
+                      onClick = { showExportMenu = false; onExportCostVariations(true) },
+                    )
+                    DropdownMenuItem(
+                      text = { Text("Exportar variaciones (CSV)") },
+                      onClick = { showExportMenu = false; onExportCostVariations(false) },
+                    )
+                  }
                 }
               }
               Surface(

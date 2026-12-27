@@ -309,6 +309,63 @@ data class RecepcionItemInput(
   val costoFacturado: Double? = null,
 )
 
+data class PedidoPago(
+  val id: Long = 0L,
+  val pedidoId: Long,
+  val monto: Double,
+  val moneda: MonedaCatalogo = MonedaCatalogo.USD,
+  val tasaBcv: Double? = null,
+  val metodo: String = "Transferencia",
+  val referencia: String = "",
+  val comprobanteRuta: String? = null,
+  val registradoEn: Long = System.currentTimeMillis(),
+  val notas: String = "",
+) {
+  /**
+   * Convierte el abono a la moneda base del pedido para acumular correctamente cuando
+   * un pedido en USD recibe un abono en Bolívares (usando la tasa BCV registrada en ese pago).
+   */
+  fun montoEnMonedaPedido(monedaPedido: MonedaCatalogo): Double {
+    if (moneda == monedaPedido) return monto
+    val rate = tasaBcv?.takeIf { it > 0.0 && it.isFinite() } ?: return monto
+    return if (monedaPedido == MonedaCatalogo.USD && moneda == MonedaCatalogo.VES) {
+      monto / rate
+    } else if (monedaPedido == MonedaCatalogo.VES && moneda == MonedaCatalogo.USD) {
+      monto * rate
+    } else {
+      monto
+    }
+  }
+}
+
+data class InvoiceAuditLine(
+  val codigo: String = "",
+  val nombre: String,
+  val cantidadFacturada: Double? = null,
+  val costoUnitarioFacturado: Double? = null,
+  val subtotalFacturado: Double? = null,
+)
+
+data class InvoiceAuditResult(
+  val numeroFactura: String = "",
+  val monedaDetectada: MonedaCatalogo? = null,
+  val subtotal: Double? = null,
+  val iva: Double? = null,
+  val totalFactura: Double? = null,
+  val lineas: List<InvoiceAuditLine> = emptyList(),
+  val fuente: String = "IA Gemini",
+  val advertencia: String? = null,
+)
+
+data class SyncHeartbeat(
+  val source: String = "pc",
+  val status: String = "ok",
+  val lastRunAtMillis: Long = 0L,
+  val productsSynced: Int = 0,
+  val suppliersSynced: Int = 0,
+  val message: String = "",
+)
+
 data class Pedido(
   val id: Long = 0L,
   val proveedorId: Long,
@@ -328,6 +385,7 @@ data class Pedido(
   val moneda: MonedaCatalogo = MonedaCatalogo.USD,
   val tasaAplicadaBs: Double? = null,
   val items: List<PedidoItem> = emptyList(),
+  val pagos: List<PedidoPago> = emptyList(),
 ) {
   val simboloMoneda: String
     get() = if (moneda == MonedaCatalogo.VES) "Bs. " else "$"

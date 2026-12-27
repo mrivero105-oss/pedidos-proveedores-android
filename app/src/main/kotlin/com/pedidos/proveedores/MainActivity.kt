@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
               pricingSettingsStore = container.pricingSettingsStore,
               bcvRateClient = container.bcvRateClient,
               businessProfileStore = container.businessProfileStore,
+              reminderSettingsStore = container.reminderSettingsStore,
             )
           )
           MainNavigation(

@@ -16,9 +16,23 @@ import java.nio.charset.StandardCharsets
  */
 object CsvCatalogParser {
 
+  const val MAX_CSV_BYTES = 15 * 1024 * 1024
+
   fun parse(inputStream: InputStream): List<ProductoImportado> {
-    val bytes = inputStream.readBytes()
-    val text = decodeText(bytes)
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    var total = 0
+    while (true) {
+      val read = inputStream.read(buf)
+      if (read == -1) break
+      val allowed = minOf(read, MAX_CSV_BYTES - total)
+      if (allowed > 0) {
+        out.write(buf, 0, allowed)
+        total += allowed
+      }
+      if (total >= MAX_CSV_BYTES) break
+    }
+    val text = decodeText(out.toByteArray())
     return parseText(text)
   }
 

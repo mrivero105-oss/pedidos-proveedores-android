@@ -1,5 +1,8 @@
 package com.pedidos.proveedores.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,13 +27,18 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,13 +64,18 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.pedidos.proveedores.domain.barcode.BarcodeCatalogLookup
+import com.pedidos.proveedores.domain.model.InvoiceAuditResult
 import com.pedidos.proveedores.domain.model.Pedido
 import com.pedidos.proveedores.domain.model.PedidoItem
 import com.pedidos.proveedores.domain.model.RecepcionItemInput
+import com.pedidos.proveedores.domain.parser.InvoiceAuditParser
 import com.pedidos.proveedores.domain.parser.PriceParser
+import com.pedidos.proveedores.ui.components.BarcodeScannerDialog
 import com.pedidos.proveedores.ui.theme.HealthyStockGreen
 import com.pedidos.proveedores.ui.theme.LowStockAmber
 import com.pedidos.proveedores.ui.theme.ZeroStockRed
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
@@ -75,6 +89,8 @@ private data class RecepcionItemDraft(
 fun RecepcionPedidoScreen(
   pedido: Pedido?,
   currencySymbol: String = "$",
+  onAuditInvoiceUri: suspend (Uri) -> Result<InvoiceAuditResult> = { Result.failure(IllegalStateException("No disponible")) },
+  onSendDiscrepancyClaim: (Pedido) -> Unit = {},
   onBack: () -> Unit,
   onSaveRecepcion: (
     items: List<RecepcionItemInput>,
@@ -106,6 +122,41 @@ fun RecepcionPedidoScreen(
   }
   var notasRecepcion by remember(pedido.id) { mutableStateOf(pedido.notasRecepcion) }
   var updateCatalogCosts by remember(pedido.id) { mutableStateOf(true) }
+  var showBarcodeScanner by remember { mutableStateOf(false) }
+  var auditingInvoice by remember { mutableStateOf(false) }
+  var auditMessage by remember { mutableStateOf<String?>(null) }
+  val scope = rememberCoroutineScope()
+
+  val invoicePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    if (uri != null) {
+      auditingInvoice = true
+      auditMessage = "Leyendo factura/nota de entrega..."
+      scope.launch {
+        val res = onAuditInvoiceUri(uri)
+        auditingInvoice = false
+        res.onSuccess { audit ->
+          val matched = InvoiceAuditParser.matchToOrderItems(pedido.items, audit)
+          matched.forEach { (itemId, rec) ->
+            drafts[itemId] = RecepcionItemDraft(
+              qtyText = PriceParser.formatQuantity(rec.cantidadRecibida),
+              costText = rec.costoFacturado?.let { PriceParser.formatQuantity(it) }.orEmpty(),
+            )
+          }
+          auditMessage = buildString {
+            append("${audit.fuente}: ${matched.size} de ${pedido.items.size} ítems conciliados")
+            if (audit.numeroFactura.isNotBlank()) append(" · Fact. ${audit.numeroFactura}")
+            audit.advertencia?.let { append(" ($it)") }
+          }
+          if (audit.numeroFactura.isNotBlank() && !notasRecepcion.contains(audit.numeroFactura)) {
+            notasRecepcion = listOf(notasRecepcion.trim(), "Factura ${audit.numeroFactura}")
+              .filter { it.isNotBlank() }.joinToString(" · ")
+          }
+        }.onFailure { err ->
+          auditMessage = "No se pudo leer la factura: ${err.localizedMessage ?: "error"}"
+        }
+      }
+    }
+  }
 
   fun parsedQty(item: PedidoItem): Double {
     val raw = drafts[item.id]?.qtyText.orEmpty().trim()
@@ -188,6 +239,9 @@ fun RecepcionPedidoScreen(
           }
         },
         actions = {
+          IconButton(onClick = { showBarcodeScanner = true }) {
+            Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Puntear código de barras EAN")
+          }
           TextButton(
             onClick = {
               pedido.items.forEach { item ->
@@ -288,6 +342,59 @@ fun RecepcionPedidoScreen(
       verticalArrangement = Arrangement.spacedBy(8.dp),
       contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
     ) {
+      // Barra rápida de Auditoría de factura (IA/OCR) + Reclamo WA
+      item(key = "recepcion_smart_actions") {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            FilledTonalButton(
+              onClick = { invoicePicker.launch(arrayOf("image/*", "application/pdf")) },
+              enabled = !auditingInvoice,
+              modifier = Modifier.weight(1f),
+            ) {
+              if (auditingInvoice) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+              } else {
+                Icon(Icons.Rounded.DocumentScanner, contentDescription = null, modifier = Modifier.size(17.dp))
+              }
+              Spacer(Modifier.width(6.dp))
+              Text(if (auditingInvoice) "Leyendo..." else "Escanear factura")
+            }
+            if (faltantesCount > 0 || sobrantesCount > 0 || costIncreasedCount > 0) {
+              FilledTonalButton(
+                onClick = {
+                  val draftPedido = pedido.copy(
+                    recibidoEn = System.currentTimeMillis(),
+                    notasRecepcion = notasRecepcion.trim(),
+                    items = pedido.items.map { item ->
+                      item.copy(
+                        cantidadRecibida = parsedQty(item),
+                        costoFacturado = parsedCost(item),
+                      )
+                    },
+                  )
+                  onSendDiscrepancyClaim(draftPedido)
+                },
+              ) {
+                Icon(Icons.Rounded.ReportProblem, contentDescription = null, tint = LowStockAmber, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Reclamo WA")
+              }
+            }
+          }
+          if (!auditMessage.isNullOrBlank()) {
+            Text(
+              text = auditMessage.orEmpty(),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.primary,
+              fontWeight = FontWeight.Medium,
+            )
+          }
+        }
+      }
+
       // Tarjeta de resumen de discrepancias en vivo
       item(key = "recepcion_summary") {
         val hasIssues = faltantesCount > 0 || sobrantesCount > 0 || costIncreasedCount > 0
@@ -397,6 +504,29 @@ fun RecepcionPedidoScreen(
         }
       }
     }
+  }
+
+  if (showBarcodeScanner) {
+    BarcodeScannerDialog(
+      title = "Puntear mercancía (EAN)",
+      subtitle = "Escanea cada producto recibido para sumar +1",
+      onBarcodeDetected = { code ->
+        showBarcodeScanner = false
+        val item = BarcodeCatalogLookup.matchOrderItem(code, pedido.items)
+        if (item != null) {
+          val next = parsedQty(item) + 1.0
+          val curDraft = drafts[item.id] ?: RecepcionItemDraft(
+            qtyText = PriceParser.formatQuantity(item.cantidad),
+            costText = item.precioUnitario?.let { PriceParser.formatQuantity(it) }.orEmpty(),
+          )
+          drafts[item.id] = curDraft.copy(qtyText = PriceParser.formatQuantity(next))
+          auditMessage = "Punteado +1: ${item.nombre} (total: ${PriceParser.formatQuantity(next)})"
+        } else {
+          auditMessage = "Código $code no pertenece a este pedido."
+        }
+      },
+      onDismiss = { showBarcodeScanner = false },
+    )
   }
 }
 

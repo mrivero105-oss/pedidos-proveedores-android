@@ -2,4 +2,7 @@
 <paths>
     <cache-path name="ota_updates" path="ota_updates/" />
     <cache-path name="purchase_orders" path="purchase_orders/" />
+    <cache-path name="tabular_exports" path="tabular_exports/" />
+    <cache-path name="invoice_captures" path="invoice_captures/" />
+    <files-path name="payment_receipts" path="payment_receipts/" />
 </paths>

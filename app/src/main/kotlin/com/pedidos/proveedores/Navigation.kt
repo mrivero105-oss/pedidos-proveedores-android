@@ -1,11 +1,23 @@
 package com.pedidos.proveedores
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -27,9 +39,12 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.pedidos.proveedores.data.local.AppThemeMode
+import com.pedidos.proveedores.domain.barcode.BarcodeMatchResult
+import com.pedidos.proveedores.domain.export.OrderTabularExporter
 import com.pedidos.proveedores.domain.model.Pedido
 import com.pedidos.proveedores.domain.model.PedidoEstado
 import com.pedidos.proveedores.domain.parser.PendingSharedPayload
+import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.domain.parser.SharedInboxStaging
 import com.pedidos.proveedores.domain.whatsapp.WhatsAppOrderFormatter
 import com.pedidos.proveedores.domain.whatsapp.WhatsAppSender
@@ -38,10 +53,12 @@ import com.pedidos.proveedores.ui.IsaacPosSyncUiState
 import com.pedidos.proveedores.ui.OtaUiState
 import com.pedidos.proveedores.ui.components.AiSettingsDialog
 import com.pedidos.proveedores.ui.components.BackupRestoreDialog
+import com.pedidos.proveedores.ui.components.BarcodeScannerDialog
 import com.pedidos.proveedores.ui.components.BusinessProfileDialog
 import com.pedidos.proveedores.ui.components.FloatingCapsuleDock
 import com.pedidos.proveedores.ui.components.OtaUpdateDialog
 import com.pedidos.proveedores.ui.components.SharedProviderPickerDialog
+import com.pedidos.proveedores.ui.components.VoiceOrderDialog
 import com.pedidos.proveedores.ui.components.WhatsAppPreviewDialog
 import com.pedidos.proveedores.ui.screens.AlertasStockScreen
 import com.pedidos.proveedores.ui.screens.ConciliarCatalogoScreen
@@ -98,6 +115,9 @@ fun MainNavigation(
   val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
   val businessProfile by viewModel.businessProfile.collectAsStateWithLifecycle()
   val extractingProviderLogo by viewModel.extractingProviderLogo.collectAsStateWithLifecycle()
+  val reminderSettings by viewModel.reminderSettings.collectAsStateWithLifecycle()
+  val syncHeartbeat by viewModel.syncHeartbeat.collectAsStateWithLifecycle()
+  val draftCountsByProveedor by viewModel.draftCountsByProveedor.collectAsStateWithLifecycle()
   val lifecycleOwner = LocalLifecycleOwner.current
 
   // Auto-sincronización silenciosa con Isaac POS cada vez que vuelves a la app (si pasaron >= 5 min)
@@ -121,6 +141,9 @@ fun MainNavigation(
   var showOtaDialog by remember { mutableStateOf(false) }
   var showBackupDialog by remember { mutableStateOf(false) }
   var showBusinessProfileDialog by remember { mutableStateOf(false) }
+  var showBarcodeScanner by remember { mutableStateOf(false) }
+  var barcodeResultDialog by remember { mutableStateOf<BarcodeMatchResult?>(null) }
+  var showVoiceOrderDialog by remember { mutableStateOf(false) }
   var openPendingPaymentsTrigger by remember { mutableIntStateOf(0) }
 
   fun currencySymbolForPedido(pedido: Pedido): String = pedido.simboloMoneda
@@ -176,6 +199,12 @@ fun MainNavigation(
                   isaacPosSyncError = (isaacPosState as? IsaacPosSyncUiState.Error)?.message,
                   otaAvailableTag = otaAvailableTag,
                   themeMode = themeMode,
+                  remindersEnabled = reminderSettings.enabled,
+                  onToggleReminders = { enabled ->
+                    viewModel.setRemindersEnabled(context, enabled, reminderSettings.hourOfDay, reminderSettings.minute)
+                  },
+                  onSendTestReminder = { viewModel.sendTestReminder(context) },
+                  onOpenBarcodeScanner = { showBarcodeScanner = true },
                   onCycleTheme = onCycleTheme,
                   onOpenAiSettings = {
                     viewModel.resetAiTestFeedback()
@@ -233,6 +262,10 @@ fun MainNavigation(
                       }
                     }
                   },
+                  onExportCostVariations = { isXlsx ->
+                    val fmt = if (isXlsx) OrderTabularExporter.ExportFormat.XLSX else OrderTabularExporter.ExportFormat.CSV
+                    viewModel.exportCostVariationsTabular(context, fmt)
+                  },
                   modifier = Modifier.fillMaxSize(),
                 )
 
@@ -248,7 +281,10 @@ fun MainNavigation(
                     currentPedidoPreview = previewPedido,
                     lowStockThreshold = isaacPosSettings.lowStockThreshold,
                     posMinStockById = posMinStockById,
+                    draftCountsByProveedor = draftCountsByProveedor,
                     onSelectProveedor = { viewModel.startOrderForProveedor(it) },
+                    onOpenBarcodeScanner = { showBarcodeScanner = true },
+                    onOpenVoiceOrder = { showVoiceOrderDialog = true },
                     onIncrementProduct = { viewModel.incrementProduct(it) },
                     onDecrementProduct = { viewModel.decrementProduct(it) },
                     onSelectProductFraction = { prod, fraction ->
@@ -289,6 +325,10 @@ fun MainNavigation(
                   pedidos = pedidos,
                   openPendingPaymentsTrigger = openPendingPaymentsTrigger,
                   onOpenBusinessProfile = { showBusinessProfileDialog = true },
+                  onExportPayables = { isXlsx ->
+                    val fmt = if (isXlsx) OrderTabularExporter.ExportFormat.XLSX else OrderTabularExporter.ExportFormat.CSV
+                    viewModel.exportPayablesTabular(context, fmt)
+                  },
                   onOpenPedido = { id -> backStack.add(PedidoDetalleRoute(id)) },
                   modifier = Modifier.fillMaxSize(),
                 )
@@ -477,15 +517,19 @@ fun MainNavigation(
           }
 
           entry<IsaacPosSyncRoute> {
+            LaunchedEffect(Unit) { viewModel.refreshSyncHeartbeat() }
             IsaacPosSyncScreen(
               settings = isaacPosSettings,
               syncState = isaacPosState,
               posProducts = isaacPosProductos,
               localProveedores = proveedores,
               localProductos = productos,
+              syncHeartbeat = syncHeartbeat,
               onBack = { backStack.removeLastOrNull() },
               onSaveSettings = { url, key, low -> viewModel.saveIsaacPosSettings(url, key, low) },
               onTestConnection = { url, key -> viewModel.testIsaacPosConnection(url, key) },
+              onSignInAuth = { url, key, email, pass -> viewModel.signInIsaacPosAuth(url, key, email, pass) },
+              onSignOutAuth = { viewModel.signOutIsaacPosAuth() },
               onSyncNow = { viewModel.syncIsaacPosNow() },
               onSyncLocalAssignmentsToServer = { viewModel.syncLocalAssignmentsToServer() },
               onAssignToProveedor = { provId, items, syncRemote ->
@@ -527,11 +571,16 @@ fun MainNavigation(
             PedidoDetalleScreen(
               pedido = pedido,
               businessProfileConfigured = businessProfile.isConfigured,
+              currentBcvRateBs = pricingSettings.tasaBsPorUsd,
               onBack = { backStack.removeLastOrNull() },
               onUpdateEstado = { estado -> viewModel.updatePedidoEstado(route.pedidoId, estado) },
               onUpdatePago = { estadoPago, montoPagado, fechaVenc ->
                 viewModel.updatePedidoPago(route.pedidoId, estadoPago, montoPagado, fechaVenc)
               },
+              onAddAbono = { monto, moneda, tasa, metodo, ref, notas, uri ->
+                viewModel.addPedidoPago(context, route.pedidoId, monto, moneda, tasa, metodo, ref, notas, uri)
+              },
+              onDeleteAbono = { pagoId -> viewModel.deletePedidoPago(pagoId) },
               onOpenBusinessProfile = { showBusinessProfileDialog = true },
               onSharePurchaseOrderPdf = { p ->
                 viewModel.exportAndSharePurchaseOrderPdf(
@@ -540,10 +589,26 @@ fun MainNavigation(
                   currencySymbol = currencySymbolForPedido(p),
                 )
               },
+              onExportTabular = { p, isXlsx ->
+                val fmt = if (isXlsx) OrderTabularExporter.ExportFormat.XLSX else OrderTabularExporter.ExportFormat.CSV
+                viewModel.exportOrderTabular(context, p, fmt)
+              },
+              onSendDiscrepancyClaim = { p ->
+                val msg = WhatsAppOrderFormatter.formatDeliveryDiscrepancyClaim(
+                  pedido = p,
+                  currencySymbol = currencySymbolForPedido(p),
+                  businessProfile = businessProfile,
+                )
+                val launched = WhatsAppSender.sendMessage(context, p.proveedorTelefono, msg)
+                if (!launched) {
+                  WhatsAppSender.copyToClipboard(context, msg)
+                  viewModel.showMessage("Reclamo copiado al portapapeles")
+                }
+              },
               onOpenRecepcion = { backStack.add(RecepcionPedidoRoute(route.pedidoId)) },
               onOpenWhatsAppPreview = { p -> whatsAppDialogPedido = p to false },
               onCopyOrderText = { p ->
-                val text = WhatsAppOrderFormatter.format(p, p.incluirPrecios, currencySymbolForPedido(p))
+                val text = WhatsAppOrderFormatter.format(p, p.incluirPrecios, currencySymbolForPedido(p), businessProfile)
                 WhatsAppSender.copyToClipboard(context, text)
                 viewModel.showMessage("Pedido copiado al portapapeles")
               },
@@ -575,6 +640,19 @@ fun MainNavigation(
             RecepcionPedidoScreen(
               pedido = pedido,
               currencySymbol = pedido?.let { currencySymbolForPedido(it) } ?: "$",
+              onAuditInvoiceUri = { uri -> viewModel.auditInvoiceFromUri(uri) },
+              onSendDiscrepancyClaim = { draftPedido ->
+                val msg = WhatsAppOrderFormatter.formatDeliveryDiscrepancyClaim(
+                  pedido = draftPedido,
+                  currencySymbol = currencySymbolForPedido(draftPedido),
+                  businessProfile = businessProfile,
+                )
+                val launched = WhatsAppSender.sendMessage(context, draftPedido.proveedorTelefono, msg)
+                if (!launched) {
+                  WhatsAppSender.copyToClipboard(context, msg)
+                  viewModel.showMessage("Reclamo copiado al portapapeles")
+                }
+              },
               onBack = { backStack.removeLastOrNull() },
               onSaveRecepcion = { itemsRecepcion, notasRecepcion, actualizarCatalogo ->
                 viewModel.savePedidoRecepcion(
@@ -685,6 +763,7 @@ fun MainNavigation(
             val finalMsg = WhatsAppOrderFormatter.format(
               pedido = saved.copy(incluirPrecios = incluirPrecios),
               currencySymbol = currencySymbolForPedido(saved),
+              businessProfile = businessProfile,
             )
             val launched = WhatsAppSender.sendMessage(context, saved.proveedorTelefono, finalMsg)
             if (!launched) {
@@ -703,6 +782,90 @@ fun MainNavigation(
           }
         }
       },
+    )
+  }
+
+  if (showBarcodeScanner) {
+    BarcodeScannerDialog(
+      onBarcodeDetected = { code ->
+        showBarcodeScanner = false
+        barcodeResultDialog = viewModel.lookupBarcode(code)
+      },
+      onDismiss = { showBarcodeScanner = false },
+    )
+  }
+
+  barcodeResultDialog?.let { match ->
+    AlertDialog(
+      onDismissRequest = { barcodeResultDialog = null },
+      title = { Text("Código ${match.normalizedCode}") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          match.posProduct?.let { pos ->
+            Text(
+              text = "Isaac POS: ${pos.nombre} · Stock: ${PriceParser.formatQuantity(pos.stockActual)}",
+              style = MaterialTheme.typography.bodySmall,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+          if (match.localProducts.isEmpty()) {
+            Text(
+              text = if (match.posProduct != null) "Este producto aún no está en ningún catálogo local."
+              else "No se encontró ningún producto con ese código.",
+              style = MaterialTheme.typography.bodySmall,
+            )
+          } else {
+            Text("Proveedores (menor costo primero):", style = MaterialTheme.typography.labelMedium)
+            match.localProducts.forEach { (prod, prov) ->
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Row(
+                  modifier = Modifier.padding(10.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(prov?.nombre ?: "Proveedor #${prod.proveedorId}", fontWeight = FontWeight.SemiBold)
+                    Text(
+                      "${prod.nombre} · ${prod.unidad}${prod.precio?.let { " · ${PriceParser.formatCurrency(it)}" } ?: ""}",
+                      style = MaterialTheme.typography.bodySmall,
+                    )
+                  }
+                  TextButton(
+                    onClick = {
+                      barcodeResultDialog = null
+                      viewModel.incrementProduct(prod)
+                      selectedTab = TAB_NUEVO_PEDIDO
+                      while (backStack.size > 1) backStack.removeLastOrNull()
+                      viewModel.showMessage("Agregado \"${prod.nombre}\" al pedido")
+                    },
+                  ) { Text("+ Pedir") }
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(onClick = { barcodeResultDialog = null }) { Text("Cerrar") }
+      },
+    )
+  }
+
+  if (showVoiceOrderDialog) {
+    val activeProvId = orderDraft.proveedorId ?: proveedores.firstOrNull()?.proveedor?.id
+    val provProds = remember(productos, activeProvId) {
+      if (activeProvId != null) productos.filter { it.proveedorId == activeProvId } else productos
+    }
+    VoiceOrderDialog(
+      catalogProducts = provProds,
+      onApplyEntries = { entries ->
+        showVoiceOrderDialog = false
+        viewModel.applyVoiceEntries(entries)
+      },
+      onDismiss = { showVoiceOrderDialog = false },
     )
   }
 }

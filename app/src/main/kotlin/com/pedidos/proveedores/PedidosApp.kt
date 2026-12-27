@@ -9,6 +9,7 @@ import com.pedidos.proveedores.data.local.OtaSettingsStore
 import com.pedidos.proveedores.data.local.PedidosDbHelper
 import com.pedidos.proveedores.data.local.PedidosRepository
 import com.pedidos.proveedores.data.local.PricingSettingsStore
+import com.pedidos.proveedores.data.local.ReminderSettingsStore
 import com.pedidos.proveedores.data.local.SqlitePedidosRepository
 import com.pedidos.proveedores.data.local.ThemeSettingsStore
 import com.pedidos.proveedores.domain.images.ProductImageSearcher
@@ -43,6 +44,7 @@ class AppContainer(app: Application) {
   val isaacPosClient: IsaacPosClient = IsaacPosClient()
   val bcvRateClient: BcvRateClient = BcvRateClient()
   val themeSettingsStore: ThemeSettingsStore = ThemeSettingsStore(app)
+  val reminderSettingsStore: ReminderSettingsStore = ReminderSettingsStore(app)
 }
 
 class PedidosApp : Application() {

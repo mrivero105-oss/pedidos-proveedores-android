@@ -19,10 +19,21 @@ import com.pedidos.proveedores.data.local.OtaSettingsStore
 import com.pedidos.proveedores.data.local.PedidosRepository
 import com.pedidos.proveedores.data.local.PricingSettings
 import com.pedidos.proveedores.data.local.PricingSettingsStore
+import com.pedidos.proveedores.data.local.ReminderSettings
+import com.pedidos.proveedores.data.local.ReminderSettingsStore
+import com.pedidos.proveedores.domain.barcode.BarcodeCatalogLookup
+import com.pedidos.proveedores.domain.barcode.BarcodeMatchResult
+import com.pedidos.proveedores.domain.export.OrderTabularExporter
 import com.pedidos.proveedores.domain.images.ProductImageCandidate
 import com.pedidos.proveedores.domain.images.ProductImageSearcher
 import com.pedidos.proveedores.domain.isaacpos.IsaacPosClient
 import com.pedidos.proveedores.domain.isaacpos.IsaacPosSyncSummary
+import com.pedidos.proveedores.domain.model.InvoiceAuditResult
+import com.pedidos.proveedores.domain.model.PedidoPago
+import com.pedidos.proveedores.domain.model.ReplenishmentCalculator
+import com.pedidos.proveedores.domain.model.SyncHeartbeat
+import com.pedidos.proveedores.domain.voice.VoiceParsedEntry
+import com.pedidos.proveedores.notifications.OrderReminderWorker
 import com.pedidos.proveedores.domain.pricing.BcvRateClient
 import com.pedidos.proveedores.domain.pricing.OptimalOrderPlan
 import com.pedidos.proveedores.domain.pricing.PricingIntelligenceEngine
@@ -158,28 +169,6 @@ data class OrderDraftState(
   }
 }
 
-@Serializable
-private data class PersistedManualItem(
-  val codigo: String = "",
-  val nombre: String,
-  val unidad: String = "u",
-  val precioUnitario: Double? = null,
-  val cantidad: Double,
-)
-
-@Serializable
-private data class PersistedOrderDraft(
-  val editingPedidoId: Long? = null,
-  val proveedorId: Long? = null,
-  val quantitiesByProductId: Map<Long, Double> = emptyMap(),
-  val customPricesByProductId: Map<Long, Double> = emptyMap(),
-  val customUnitsByProductId: Map<Long, String> = emptyMap(),
-  val clearedPriceProductIds: Set<Long> = emptySet(),
-  val manualItems: List<PersistedManualItem> = emptyList(),
-  val notas: String = "",
-  val incluirPrecios: Boolean = false,
-)
-
 class AppViewModel(
   private val repository: PedidosRepository,
   private val backupManager: AppBackupManager,
@@ -194,6 +183,7 @@ class AppViewModel(
   private val pricingSettingsStore: PricingSettingsStore,
   private val bcvRateClient: BcvRateClient,
   private val businessProfileStore: BusinessProfileStore,
+  private val reminderSettingsStore: ReminderSettingsStore,
 ) : ViewModel() {
 
   val proveedoresResumen: StateFlow<List<ProveedorResumen>> = repository.proveedoresResumen
@@ -207,6 +197,15 @@ class AppViewModel(
   val isaacPosSettings: StateFlow<IsaacPosSettings> = isaacPosSettingsStore.settings
   val pricingSettings: StateFlow<PricingSettings> = pricingSettingsStore.settings
   val businessProfile: StateFlow<BusinessProfile> = businessProfileStore.profile
+  val reminderSettings: StateFlow<ReminderSettings> = reminderSettingsStore.settings
+
+  private val _syncHeartbeat = MutableStateFlow<SyncHeartbeat?>(null)
+  val syncHeartbeat: StateFlow<SyncHeartbeat?> = _syncHeartbeat.asStateFlow()
+
+  private val _draftCountsByProveedor = MutableStateFlow<Map<Long, Int>>(emptyMap())
+  val draftCountsByProveedor: StateFlow<Map<Long, Int>> = _draftCountsByProveedor.asStateFlow()
+
+  private val draftController = OrderDraftController()
 
   private val _bcvRefreshing = MutableStateFlow(false)
   val bcvRefreshing: StateFlow<Boolean> = _bcvRefreshing.asStateFlow()
@@ -247,7 +246,6 @@ class AppViewModel(
   private var batchImageSearchJob: Job? = null
   private var catalogImportJob: Job? = null
   private var draftPersistJob: Job? = null
-  private val draftJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
   /**
    * Cálculo del motor de inteligencia de costos ejecutado fuera del hilo principal (`Dispatchers.Default`).
@@ -395,8 +393,9 @@ class AppViewModel(
 
   fun testIsaacPosConnection(url: String, apiKey: String) {
     _isaacPosState.value = IsaacPosSyncUiState.Syncing(0, "Probando conexión con Supabase...")
+    val bearer = isaacPosSettingsStore.settings.value.authAccessToken
     viewModelScope.launch {
-      val result = isaacPosClient.testConnection(url, apiKey)
+      val result = isaacPosClient.testConnection(url, apiKey, bearerToken = bearer)
       result.onSuccess { msg ->
         _isaacPosState.value = IsaacPosSyncUiState.TestSuccess(msg)
         showMessage(msg)
@@ -404,6 +403,35 @@ class AppViewModel(
         val msg = err.localizedMessage ?: "No se pudo conectar con Supabase"
         _isaacPosState.value = IsaacPosSyncUiState.Error(msg)
       }
+    }
+  }
+
+  fun signInIsaacPosAuth(url: String, apiKey: String, email: String, password: String) {
+    viewModelScope.launch {
+      val res = isaacPosClient.signInWithPassword(url, apiKey, email, password)
+      res.onSuccess { session ->
+        isaacPosSettingsStore.saveAuthSession(session.email, session.accessToken, session.refreshToken)
+        showMessage("Sesión segura Supabase Auth iniciada (${session.email})")
+      }.onFailure { err ->
+        showMessage(err.localizedMessage ?: "No se pudo iniciar sesión en Supabase Auth")
+      }
+    }
+  }
+
+  fun signOutIsaacPosAuth() {
+    isaacPosSettingsStore.clearAuthSession()
+    showMessage("Sesión Supabase Auth cerrada")
+  }
+
+  fun refreshSyncHeartbeat() {
+    val cfg = isaacPosSettingsStore.settings.value
+    if (!cfg.isConfigured) return
+    viewModelScope.launch {
+      _syncHeartbeat.value = isaacPosClient.fetchLatestSyncHeartbeat(
+        supabaseUrl = cfg.supabaseUrl,
+        apiKey = cfg.publishableKey,
+        bearerToken = cfg.authAccessToken,
+      )
     }
   }
 
@@ -431,12 +459,18 @@ class AppViewModel(
         val fetched = isaacPosClient.fetchAllProducts(
           supabaseUrl = cfg.supabaseUrl,
           apiKey = cfg.publishableKey,
+          bearerToken = cfg.authAccessToken,
           defaultLowStock = cfg.lowStockThreshold,
           onProgress = { count, msg ->
             if (!silent) {
               _isaacPosState.value = IsaacPosSyncUiState.Syncing(count, msg)
             }
           },
+        )
+        _syncHeartbeat.value = isaacPosClient.fetchLatestSyncHeartbeat(
+          supabaseUrl = cfg.supabaseUrl,
+          apiKey = cfg.publishableKey,
+          bearerToken = cfg.authAccessToken,
         )
         if (!silent) {
           _isaacPosState.value = IsaacPosSyncUiState.Syncing(
@@ -479,6 +513,7 @@ class AppViewModel(
           productoIds = items.map { it.productoId },
           telefonoWhatsApp = prov.telefonoWhatsApp,
           notas = prov.notas,
+          bearerToken = cfg.authAccessToken,
         )
         pushRes.onSuccess { res ->
           repository.updateIsaacPosCacheProvider(
@@ -513,6 +548,7 @@ class AppViewModel(
           productoIds = items.map { it.productoId },
           telefonoWhatsApp = proveedor.telefonoWhatsApp,
           notas = proveedor.notas,
+          bearerToken = cfg.authAccessToken,
         )
         pushRes.onSuccess { res ->
           repository.updateIsaacPosCacheProvider(
@@ -580,6 +616,7 @@ class AppViewModel(
           productoIds = uniqueIds,
           telefonoWhatsApp = prov.telefonoWhatsApp,
           notas = prov.notas,
+          bearerToken = cfg.authAccessToken,
         )
         res.onSuccess { ok ->
           syncedTotal += ok.productosSincronizados
@@ -621,6 +658,7 @@ class AppViewModel(
           productoIds = posIds,
           telefonoWhatsApp = prov.telefonoWhatsApp,
           notas = prov.notas,
+          bearerToken = cfg.authAccessToken,
         )
         if (pushRes.isSuccess) {
           syncedRemote = pushRes.getOrThrow().productosSincronizados
@@ -691,9 +729,12 @@ class AppViewModel(
 
   fun deleteProveedor(proveedorId: Long, onDeleted: () -> Unit = {}) {
     viewModelScope.launch {
+      draftController.removeForProveedor(proveedorId)
+      repository.saveOrderDraftForProveedor(proveedorId, null)
       if (_orderDraft.value.proveedorId == proveedorId) {
-        replaceOrderDraft(OrderDraftState())
+        _orderDraft.value = OrderDraftState()
       }
+      _draftCountsByProveedor.value = draftController.draftCountsByProveedor()
       repository.deleteProveedor(proveedorId)
       showMessage("Proveedor eliminado")
       onDeleted()
@@ -840,10 +881,14 @@ class AppViewModel(
     )
     catalogImportJob = viewModelScope.launch {
       try {
+        val hasLogo = !proveedoresResumen.value
+          .firstOrNull { it.proveedor.id == proveedorId }
+          ?.proveedor?.logoRuta.isNullOrBlank()
         val result = catalogImporter.importFromUri(
           proveedorId = proveedorId,
           uri = uri,
           aiSettings = aiSettingsStore.settings.value,
+          providerAlreadyHasLogo = hasLogo,
           onProgress = { cur, total, msg ->
             _importState.value = CatalogImportUiState.Loading(
               proveedorId = proveedorId,
@@ -883,10 +928,14 @@ class AppViewModel(
     )
     catalogImportJob = viewModelScope.launch {
       try {
+        val hasLogo = !proveedoresResumen.value
+          .firstOrNull { it.proveedor.id == proveedorId }
+          ?.proveedor?.logoRuta.isNullOrBlank()
         val result = catalogImporter.importImagesFromUris(
           proveedorId = proveedorId,
           uris = uris,
           aiSettings = aiSettingsStore.settings.value,
+          providerAlreadyHasLogo = hasLogo,
           onProgress = { cur, total, msg ->
             _importState.value = CatalogImportUiState.Loading(
               proveedorId = proveedorId,
@@ -1592,68 +1641,45 @@ class AppViewModel(
   // --- Armado de Pedidos (con borrador persistente en SQLite) ---
 
   private suspend fun restorePersistedOrderDraft() {
-    val raw = runCatching { repository.loadSavedOrderDraftJson() }.getOrNull() ?: return
-    val persisted = runCatching { draftJson.decodeFromString<PersistedOrderDraft>(raw) }.getOrNull() ?: return
-    val provId = persisted.proveedorId
-    if (provId != null && proveedoresResumen.value.none { it.proveedor.id == provId }) {
+    val validIds = proveedoresResumen.value.map { it.proveedor.id }.toSet()
+    val allRaw = runCatching { repository.loadAllOrderDraftsJson() }.getOrDefault(emptyMap())
+    val hydrated = draftController.hydrateAll(allRaw, validIds)
+    if (hydrated.isNotEmpty()) {
+      _orderDraft.value = hydrated.values.first()
+      _draftCountsByProveedor.value = draftController.draftCountsByProveedor()
+      return
+    }
+    // Compatibilidad con borrador único heredado v9
+    val legacyRaw = runCatching { repository.loadSavedOrderDraftJson() }.getOrNull() ?: return
+    val decoded = draftController.decodeDraft(legacyRaw) ?: return
+    val provId = decoded.proveedorId
+    if (provId != null && provId !in validIds) {
       repository.saveOrderDraftJson(null)
       return
     }
-    _orderDraft.value = OrderDraftState(
-      editingPedidoId = persisted.editingPedidoId,
-      proveedorId = provId,
-      quantitiesByProductId = persisted.quantitiesByProductId,
-      customPricesByProductId = persisted.customPricesByProductId,
-      customUnitsByProductId = persisted.customUnitsByProductId,
-      clearedPriceProductIds = persisted.clearedPriceProductIds,
-      manualItems = persisted.manualItems.map {
-        PedidoItem(
-          codigo = it.codigo,
-          nombre = it.nombre,
-          unidad = it.unidad,
-          precioUnitario = it.precioUnitario,
-          cantidad = it.cantidad,
-        )
-      },
-      notas = persisted.notas,
-      incluirPrecios = persisted.incluirPrecios,
-    )
+    draftController.store(decoded)
+    _orderDraft.value = decoded
+    _draftCountsByProveedor.value = draftController.draftCountsByProveedor()
   }
 
   private fun persistDraftAsync(draft: OrderDraftState, immediate: Boolean = false) {
+    draftController.store(draft)
+    _draftCountsByProveedor.value = draftController.draftCountsByProveedor()
     draftPersistJob?.cancel()
     draftPersistJob = viewModelScope.launch {
-      val hasContent = draft.itemCount > 0 || draft.notas.isNotBlank() || draft.editingPedidoId != null
+      val hasContent = draftController.hasContent(draft)
       if (!immediate && hasContent) {
         delay(220L)
       }
-      val serialized = if (hasContent) {
-        withContext(Dispatchers.Default) {
-          val payload = PersistedOrderDraft(
-            editingPedidoId = draft.editingPedidoId,
-            proveedorId = draft.proveedorId,
-            quantitiesByProductId = draft.quantitiesByProductId,
-            customPricesByProductId = draft.customPricesByProductId,
-            customUnitsByProductId = draft.customUnitsByProductId,
-            clearedPriceProductIds = draft.clearedPriceProductIds,
-            manualItems = draft.manualItems.map {
-              PersistedManualItem(
-                codigo = it.codigo,
-                nombre = it.nombre,
-                unidad = it.unidad,
-                precioUnitario = it.precioUnitario,
-                cantidad = it.cantidad,
-              )
-            },
-            notas = draft.notas,
-            incluirPrecios = draft.incluirPrecios,
-          )
-          runCatching { draftJson.encodeToString(payload) }.getOrNull()
-        }
-      } else {
-        null
+      val serialized = withContext(Dispatchers.Default) {
+        draftController.encodeDraft(draft)
       }
-      runCatching { repository.saveOrderDraftJson(serialized) }
+      val provKey = draft.proveedorId ?: 0L
+      runCatching {
+        repository.saveOrderDraftForProveedor(provKey, serialized)
+        // Mantener vacío el slot legado único si se limpió
+        if (serialized == null && provKey == 0L) repository.saveOrderDraftJson(null)
+      }
     }
   }
 
@@ -1673,17 +1699,25 @@ class AppViewModel(
 
   fun startOrderForProveedor(proveedorId: Long) {
     val current = _orderDraft.value
-    if (current.proveedorId == proveedorId && current.editingPedidoId == null) return
-    replaceOrderDraft(OrderDraftState(proveedorId = proveedorId))
+    if (current.proveedorId == proveedorId) return
+    // Guardar el borrador actual en el controlador multi-proveedor y restaurar el del destino
+    draftController.store(current)
+    val savedForTarget = draftController.getForProveedor(proveedorId)
+    val next = savedForTarget ?: OrderDraftState(proveedorId = proveedorId)
+    _orderDraft.value = next
+    _draftCountsByProveedor.value = draftController.draftCountsByProveedor()
+    persistDraftAsync(current, immediate = true)
   }
 
   fun incrementProduct(producto: Producto) {
     updateOrderDraft { draft ->
       if (draft.proveedorId != null && draft.proveedorId != producto.proveedorId) {
-        // Evitar corromper un borrador o edición histórica de otro proveedor mezclando ítems
-        OrderDraftState(
+        draftController.store(draft)
+        val target = draftController.getForProveedor(producto.proveedorId) ?: OrderDraftState(proveedorId = producto.proveedorId)
+        val nextQty = (target.quantitiesByProductId[producto.id] ?: 0.0) + 1.0
+        target.copy(
           proveedorId = producto.proveedorId,
-          quantitiesByProductId = mapOf(producto.id to 1.0),
+          quantitiesByProductId = target.quantitiesByProductId + (producto.id to nextQty),
         )
       } else {
         val currentQty = draft.quantitiesByProductId[producto.id] ?: 0.0
@@ -1717,42 +1751,14 @@ class AppViewModel(
    * recalculando automáticamente el costo proporcional estimado si el catálogo tiene factor conocido.
    */
   fun setProductFraction(producto: Producto, fraction: OrderFraction) {
-    val resolved = OrderFractionCalculator.resolve(producto, fraction)
     updateOrderDraft { draft ->
       val base = if (draft.proveedorId != null && draft.proveedorId != producto.proveedorId) {
-        OrderDraftState(proveedorId = producto.proveedorId)
+        draftController.store(draft)
+        draftController.getForProveedor(producto.proveedorId) ?: OrderDraftState(proveedorId = producto.proveedorId)
       } else {
         draft
       }
-      val currentQty = base.quantitiesByProductId[producto.id] ?: 0.0
-      val updatedQty = if (currentQty <= 0.0) {
-        base.quantitiesByProductId + (producto.id to 1.0)
-      } else {
-        base.quantitiesByProductId
-      }
-      val updatedUnits = if (resolved.isCatalogBaseUnit && resolved.unitLabel.equals(producto.unidad.trim(), ignoreCase = true)) {
-        base.customUnitsByProductId - producto.id
-      } else {
-        base.customUnitsByProductId + (producto.id to resolved.unitLabel)
-      }
-      val (updatedPrices, updatedCleared) = when {
-        resolved.isCatalogBaseUnit -> {
-          (base.customPricesByProductId - producto.id) to (base.clearedPriceProductIds - producto.id)
-        }
-        resolved.estimatedPrice != null -> {
-          (base.customPricesByProductId + (producto.id to resolved.estimatedPrice)) to (base.clearedPriceProductIds - producto.id)
-        }
-        else -> {
-          (base.customPricesByProductId - producto.id) to (base.clearedPriceProductIds + producto.id)
-        }
-      }
-      base.copy(
-        proveedorId = producto.proveedorId,
-        quantitiesByProductId = updatedQty,
-        customPricesByProductId = updatedPrices,
-        customUnitsByProductId = updatedUnits,
-        clearedPriceProductIds = updatedCleared,
-      )
+      draftController.applyFraction(base, producto, fraction)
     }
   }
 
@@ -1924,29 +1930,35 @@ class AppViewModel(
     }
     var addedCount = 0
     updateOrderDraft { current ->
-      val baseMap = if (current.proveedorId == proveedorId && current.editingPedidoId == null) {
-        current.quantitiesByProductId.toMutableMap()
-      } else {
-        mutableMapOf()
+      if (current.proveedorId != null && current.proveedorId != proveedorId) {
+        draftController.store(current)
       }
+      val baseDraft = if (current.proveedorId == proveedorId && current.editingPedidoId == null) {
+        current
+      } else {
+        draftController.getForProveedor(proveedorId)?.takeIf { it.editingPedidoId == null }
+          ?: OrderDraftState(proveedorId = proveedorId)
+      }
+      val baseMap = baseDraft.quantitiesByProductId.toMutableMap()
       for (prod in matchingProducts) {
         if ((baseMap[prod.id] ?: 0.0) <= 0.0) {
-          baseMap[prod.id] = 1.0
+          val minPos = prod.isaacPosId?.let { posById[it]?.stockMinimo }
+          val unitsPerPack = OrderFractionCalculator.detectUnitsPerPack(prod)
+          val suggestion = ReplenishmentCalculator.suggestPacks(
+            stockActualPos = prod.stockPos,
+            minStockPos = minPos,
+            globalThreshold = threshold,
+            unitsPerPack = unitsPerPack,
+          )
+          baseMap[prod.id] = suggestion.suggestedPacks.coerceAtLeast(1.0)
           addedCount++
         }
       }
-      if (current.proveedorId == proveedorId && current.editingPedidoId == null) {
-        current.copy(quantitiesByProductId = baseMap)
-      } else {
-        OrderDraftState(
-          proveedorId = proveedorId,
-          quantitiesByProductId = baseMap,
-        )
-      }
+      baseDraft.copy(proveedorId = proveedorId, quantitiesByProductId = baseMap)
     }
     if (addedCount > 0) {
       val tipo = if (onlyOutOfStock) "agotado(s)" else "agotado(s) / por agotarse"
-      showMessage("$addedCount producto(s) $tipo agregados al pedido")
+      showMessage("$addedCount producto(s) $tipo agregados con cantidad sugerida")
     } else {
       showMessage("Todos esos productos ya estaban en el pedido")
     }
@@ -2027,6 +2039,7 @@ class AppViewModel(
     viewModelScope.launch {
       val savedId = repository.savePedido(pedido)
       val savedPedido = pedidos.value.firstOrNull { it.id == savedId } ?: pedido.copy(id = savedId)
+      draftController.removeForProveedor(pedido.proveedorId)
       replaceOrderDraft(OrderDraftState(proveedorId = pedido.proveedorId), immediate = true)
       showMessage(
         when (estado) {
@@ -2041,45 +2054,160 @@ class AppViewModel(
 
   fun loadPedidoIntoDraft(pedido: Pedido, asDuplicate: Boolean) {
     val provProducts = productos.value.filter { it.proveedorId == pedido.proveedorId }.associateBy { it.id }
-    val quantities = mutableMapOf<Long, Double>()
-    val customPrices = mutableMapOf<Long, Double>()
-    val customUnits = mutableMapOf<Long, String>()
-    val clearedPrices = mutableSetOf<Long>()
-    val manuals = mutableListOf<PedidoItem>()
+    val nextDraft = draftController.draftFromPedido(pedido, provProducts, asDuplicate)
+    replaceOrderDraft(nextDraft)
+  }
 
-    for (item in pedido.items) {
-      val prodId = item.productoId
-      val prod = prodId?.let { provProducts[it] }
-      if (prodId != null && prod != null) {
-        quantities[prodId] = (quantities[prodId] ?: 0.0) + item.cantidad
-        if (item.precioUnitario != null) {
-          customPrices[prodId] = item.precioUnitario
-          clearedPrices.remove(prodId)
-        } else if (prod.precio != null) {
-          clearedPrices.add(prodId)
+  fun addPedidoPago(
+    context: Context,
+    pedidoId: Long,
+    monto: Double,
+    moneda: MonedaCatalogo,
+    tasaBcv: Double?,
+    metodo: String,
+    referencia: String,
+    notas: String,
+    receiptUri: Uri?,
+  ) {
+    if (monto <= 0.0 || !monto.isFinite()) {
+      showMessage("El monto del abono debe ser mayor que 0")
+      return
+    }
+    viewModelScope.launch {
+      var savedReceiptPath: String? = null
+      if (receiptUri != null) {
+        savedReceiptPath = withContext(Dispatchers.IO) {
+          runCatching {
+            val dir = File(context.filesDir, "payment_receipts").apply { mkdirs() }
+            val out = File(dir, "pago_${pedidoId}_${System.currentTimeMillis()}.jpg")
+            context.contentResolver.openInputStream(receiptUri)?.use { input ->
+              out.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (out.exists() && out.length() > 0L) out.absolutePath else null
+          }.getOrNull()
         }
-        val cleanItemUnit = item.unidad.trim()
-        if (cleanItemUnit.isNotBlank() && !cleanItemUnit.equals(prod.unidad.trim(), ignoreCase = true)) {
-          customUnits[prodId] = cleanItemUnit
+      }
+      repository.addPedidoPago(
+        PedidoPago(
+          pedidoId = pedidoId,
+          monto = monto,
+          moneda = moneda,
+          tasaBcv = tasaBcv,
+          metodo = metodo,
+          referencia = referencia,
+          comprobanteRuta = savedReceiptPath,
+          notas = notas,
+        )
+      )
+      showMessage("Abono registrado correctamente")
+    }
+  }
+
+  fun deletePedidoPago(pagoId: Long) {
+    viewModelScope.launch {
+      repository.deletePedidoPago(pagoId)
+      showMessage("Abono eliminado")
+    }
+  }
+
+  fun lookupBarcode(code: String): BarcodeMatchResult {
+    return BarcodeCatalogLookup.lookup(
+      rawCode = code,
+      productos = productos.value,
+      proveedores = proveedoresResumen.value.map { it.proveedor },
+      posProducts = isaacPosProductos.value,
+    )
+  }
+
+  fun applyVoiceEntries(entries: List<VoiceParsedEntry>) {
+    var added = 0
+    for (entry in entries) {
+      val prod = entry.matchedProduct
+      if (prod != null) {
+        if (entry.fraction != null) {
+          setProductFraction(prod, entry.fraction)
+          val res = OrderFractionCalculator.resolve(prod, entry.fraction)
+          setProductQuantityAndPrice(prod, entry.quantity, res.estimatedPrice, res.unitLabel, savePriceToCatalog = false)
+        } else {
+          val cur = _orderDraft.value.quantitiesByProductId[prod.id] ?: 0.0
+          setProductQuantityAndPrice(prod, cur + entry.quantity, prod.precio, prod.unidad, savePriceToCatalog = false)
         }
+        added++
       } else {
-        manuals.add(item.copy(id = 0L, pedidoId = 0L))
+        addManualItem(
+          nombre = entry.searchText,
+          cantidad = entry.quantity,
+          unidad = entry.fraction?.defaultUnit ?: "u",
+          precio = null,
+        )
+        added++
       }
     }
+    showMessage("$added ítem(s) agregados desde el dictado por voz")
+  }
 
-    replaceOrderDraft(
-      OrderDraftState(
-        editingPedidoId = if (asDuplicate) null else pedido.id,
-        proveedorId = pedido.proveedorId,
-        quantitiesByProductId = quantities,
-        customPricesByProductId = customPrices,
-        customUnitsByProductId = customUnits,
-        clearedPriceProductIds = clearedPrices,
-        manualItems = manuals,
-        notas = pedido.notas,
-        incluirPrecios = pedido.incluirPrecios,
-      )
+  suspend fun auditInvoiceFromUri(uri: Uri): Result<InvoiceAuditResult> {
+    return catalogImporter.auditInvoiceFromUri(uri, aiSettingsStore.settings.value)
+  }
+
+  fun exportOrderTabular(context: Context, pedido: Pedido, format: OrderTabularExporter.ExportFormat) {
+    viewModelScope.launch(Dispatchers.IO) {
+      runCatching {
+        val oc = pedido.numeroOc.ifBlank { "OC-${pedido.id}" }
+        val table = OrderTabularExporter.buildPurchaseOrderTable(pedido)
+        val file = OrderTabularExporter.writeExportFile(context, oc, table, format)
+        val opened = OrderTabularExporter.shareExportFile(context, file, format, oc)
+        if (!opened) showMessage("No se encontró una app para compartir el archivo")
+      }.onFailure { err ->
+        showMessage("Error al exportar: ${err.localizedMessage ?: "desconocido"}")
+      }
+    }
+  }
+
+  fun exportPayablesTabular(context: Context, format: OrderTabularExporter.ExportFormat) {
+    viewModelScope.launch(Dispatchers.IO) {
+      runCatching {
+        val table = OrderTabularExporter.buildPayablesTable(pedidos.value)
+        val file = OrderTabularExporter.writeExportFile(context, "cuentas_por_pagar_isaac_orders", table, format)
+        val opened = OrderTabularExporter.shareExportFile(context, file, format, "Cuentas por Pagar")
+        if (!opened) showMessage("No se encontró una app para compartir el archivo")
+      }.onFailure { err ->
+        showMessage("Error al exportar: ${err.localizedMessage ?: "desconocido"}")
+      }
+    }
+  }
+
+  fun exportCostVariationsTabular(context: Context, format: OrderTabularExporter.ExportFormat) {
+    viewModelScope.launch(Dispatchers.IO) {
+      runCatching {
+        val table = OrderTabularExporter.buildCostVariationsTable(pricingSummary.value.priceChanges)
+        val file = OrderTabularExporter.writeExportFile(context, "variacion_costos_isaac_orders", table, format)
+        val opened = OrderTabularExporter.shareExportFile(context, file, format, "Variación de Costos")
+        if (!opened) showMessage("No se encontró una app para compartir el archivo")
+      }.onFailure { err ->
+        showMessage("Error al exportar: ${err.localizedMessage ?: "desconocido"}")
+      }
+    }
+  }
+
+  fun setRemindersEnabled(context: Context, enabled: Boolean, hourOfDay: Int = 8, minute: Int = 0) {
+    reminderSettingsStore.save(enabled, hourOfDay, minute)
+    if (enabled) {
+      OrderReminderWorker.scheduleDaily(context, hourOfDay, minute)
+      showMessage("Recordatorios diarios activados (${String.format(Locale.US, "%02d:%02d", hourOfDay, minute)})")
+    } else {
+      OrderReminderWorker.cancel(context)
+      showMessage("Recordatorios diarios desactivados")
+    }
+  }
+
+  fun sendTestReminder(context: Context) {
+    val ok = OrderReminderWorker.showNotification(
+      context = context,
+      title = "Isaac Orders · Recordatorio de prueba",
+      body = "Las alertas de días de pedido, pagos vencidos y agotados están activas.",
     )
+    showMessage(if (ok) "Notificación de prueba enviada" else "Permite las notificaciones en Ajustes de Android")
   }
 
   fun updatePedidoEstado(pedidoId: Long, estado: PedidoEstado) {
@@ -2187,6 +2315,7 @@ class AppViewModel(
       pricingSettingsStore: PricingSettingsStore,
       bcvRateClient: BcvRateClient,
       businessProfileStore: BusinessProfileStore,
+      reminderSettingsStore: ReminderSettingsStore,
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -2205,6 +2334,7 @@ class AppViewModel(
             pricingSettingsStore = pricingSettingsStore,
             bcvRateClient = bcvRateClient,
             businessProfileStore = businessProfileStore,
+            reminderSettingsStore = reminderSettingsStore,
           ) as T
         }
       }

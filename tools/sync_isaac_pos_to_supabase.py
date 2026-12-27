@@ -257,7 +257,48 @@ def fetch_raw_from_local_postgres() -> tuple[dict[str, list[dict[str, Any]]] | N
     pg_pass = os.environ.get("LOCAL_PG_PASSWORD", "")
     psql_bin = Path(os.environ.get("LOCAL_PG_PSQL", str(DEFAULT_PSQL_PATH)).strip())
 
-    if not pg_db or not pg_user or not psql_bin.exists():
+    if not pg_db or not pg_user:
+        return None, ""
+
+    # 1) Soporte opcional nativo Python psycopg / psycopg2 (sin requerir psql.exe)
+    try:
+        import psycopg  # type: ignore
+        with psycopg.connect(
+            host=pg_host, port=int(pg_port), dbname=pg_db, user=pg_user, password=pg_pass, connect_timeout=10
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SET default_transaction_read_only = on")
+                cur.execute(PG_READONLY_QUERY.split(";", 1)[1])
+                row = cur.fetchone()
+                if row and row[0]:
+                    data = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+                    return data, f"PostgreSQL local vía psycopg ({pg_host}:{pg_port}/{pg_db}, solo lectura)"
+    except ImportError:
+        pass
+    except Exception:
+        pass
+
+    try:
+        import psycopg2  # type: ignore
+        conn = psycopg2.connect(
+            host=pg_host, port=int(pg_port), dbname=pg_db, user=pg_user, password=pg_pass, connect_timeout=10
+        )
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SET default_transaction_read_only = on")
+                cur.execute(PG_READONLY_QUERY.split(";", 1)[1])
+                row = cur.fetchone()
+                if row and row[0]:
+                    data = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+                    return data, f"PostgreSQL local vía psycopg2 ({pg_host}:{pg_port}/{pg_db}, solo lectura)"
+        finally:
+            conn.close()
+    except ImportError:
+        pass
+    except Exception:
+        pass
+
+    if not psql_bin.exists():
         return None, ""
 
     env = os.environ.copy()
@@ -1142,6 +1183,43 @@ SELECT json_build_object(
     )
 
 
+def report_sync_heartbeat(
+    status: str,
+    products_synced: int,
+    suppliers_synced: int,
+    message: str,
+    log_file: Path | None,
+) -> None:
+    supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not supabase_url or not service_key:
+        return
+    payload = json.dumps(
+        {
+            "p_source": "pc",
+            "p_status": status,
+            "p_products_synced": max(0, int(products_synced)),
+            "p_suppliers_synced": max(0, int(suppliers_synced)),
+            "p_message": str(message)[:450],
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{supabase_url}/rest/v1/rpc/rpc_report_sync_run",
+        data=payload,
+        method="POST",
+        headers={
+            "apikey": service_key,
+            "Authorization": f"Bearer {service_key}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+    except Exception as hb_err:
+        log_line(f"Aviso heartbeat (no bloqueante): {hb_err}", log_file)
+
+
 def main() -> int:
     script_dir = Path(__file__).resolve().parent
     load_dotenv(script_dir / ".env")
@@ -1213,6 +1291,13 @@ def main() -> int:
         push_via_rest(products, suppliers, log_file)
         if args.bidirectional:
             pull_assignments_to_local_pg(company_id=company_id, dry_run=False, log_file=log_file)
+        report_sync_heartbeat(
+            status="ok",
+            products_synced=stats["total_products"],
+            suppliers_synced=stats["total_suppliers"],
+            message=f"Sincronización OK ({'bidireccional' if args.bidirectional else 'push'})",
+            log_file=log_file,
+        )
         return 0
 
     out_path = args.export_sql or (
@@ -1232,4 +1317,8 @@ if __name__ == "__main__":
     except Exception as exc:
         default_log = Path(__file__).resolve().parent / "logs" / "sync.log"
         log_line(f"ERROR: {exc}", default_log)
+        try:
+            report_sync_heartbeat("error", 0, 0, str(exc), default_log)
+        except Exception:
+            pass
         raise

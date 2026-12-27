@@ -8,6 +8,9 @@ import android.util.Base64
 import com.pedidos.proveedores.data.local.AiSettings
 import com.pedidos.proveedores.domain.images.LogoBoxParser
 import com.pedidos.proveedores.domain.images.NormalizedLogoBox
+import com.pedidos.proveedores.domain.model.InvoiceAuditResult
+import com.pedidos.proveedores.domain.model.ModoIvaCatalogo
+import com.pedidos.proveedores.domain.model.MonedaCatalogo
 import com.pedidos.proveedores.domain.model.ProductoImportado
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +36,9 @@ class GeminiCatalogExtractor {
     val productos: List<ProductoImportado>,
     val paginasProcesadas: Int,
     val advertencia: String? = null,
+    val metadataByTempId: Map<Int, ParsedGeminiProductMeta> = emptyMap(),
+    val monedaSugerida: MonedaCatalogo? = null,
+    val modoIvaSugerido: ModoIvaCatalogo? = null,
   )
 
   private val fallbackModels = listOf(
@@ -94,10 +100,54 @@ class GeminiCatalogExtractor {
     require(cleanKey.isNotEmpty()) { "Configura tu clave API gratuita de Gemini en Ajustes de IA." }
 
     val allProducts = mutableListOf<ProductoImportado>()
+    val allMeta = mutableMapOf<Int, ParsedGeminiProductMeta>()
     val seenKeys = mutableSetOf<String>()
     var nextTempId = 1
     var totalPages = 0
+    var detectedMoneda: MonedaCatalogo? = null
+    var detectedIva: ModoIvaCatalogo? = null
     val failedBatches = mutableListOf<String>()
+
+    // Verificar conteo de páginas primero y usar envío nativo application/pdf si cumple límites (<= 10 MB y <= 25 págs)
+    val pageCount = runCatching {
+      ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+        PdfRenderer(pfd).use { it.pageCount }
+      }
+    }.getOrDefault(0)
+    totalPages = pageCount
+
+    if (pageCount in 1..25 && pdfFile.length() in 1L..MAX_NATIVE_PDF_BYTES) {
+      onProgress(1, pageCount, "Analizando PDF nativo ($pageCount págs.) con IA Gemini...")
+      val pdfBytes = runCatching { pdfFile.readBytes() }.getOrNull()
+      if (pdfBytes != null) {
+        val nativePayload = buildNativePdfRequestPayload(
+          pdfBase64 = Base64.encodeToString(pdfBytes, Base64.NO_WRAP),
+          pageCount = pageCount,
+        )
+        val nativeRes = callGeminiPayloadWithRetry(apiKey = cleanKey, model = model, payload = nativePayload)
+        if (nativeRes.isSuccess) {
+          val parsed = GeminiResponseParser.parseBatchJson(nativeRes.getOrThrow(), defaultPage = 1, startTempId = 1)
+          if (parsed.productos.isNotEmpty()) {
+            return@withContext GeminiExtractResult(
+              productos = parsed.productos,
+              paginasProcesadas = pageCount,
+              metadataByTempId = parsed.metadataByTempId,
+              monedaSugerida = parsed.monedaCatalogo,
+              modoIvaSugerido = parsed.modoIva,
+            )
+          }
+        }
+        val nativeErr = nativeRes.exceptionOrNull()
+        if (nativeErr is CancellationException) throw nativeErr
+        if (nativeErr != null && isFatalAuthOrNetworkError(nativeErr)) {
+          return@withContext GeminiExtractResult(
+            productos = emptyList(),
+            paginasProcesadas = pageCount,
+            advertencia = "No se pudo completar la extracción con IA: ${nativeErr.message}",
+          )
+        }
+      }
+    }
 
     ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
       PdfRenderer(pfd).use { renderer ->
@@ -144,30 +194,39 @@ class GeminiCatalogExtractor {
           )
 
           batchResult.onSuccess { modelText ->
-            val parsed = GeminiResponseParser.parseProductsJson(
+            val parsed = GeminiResponseParser.parseBatchJson(
               rawModelText = modelText,
               defaultPage = pageNumbers.first,
               startTempId = nextTempId,
             )
-            for (item in parsed) {
+            if (detectedMoneda == null) detectedMoneda = parsed.monedaCatalogo
+            if (detectedIva == null) detectedIva = parsed.modoIva
+            for (item in parsed.productos) {
               val key = "${item.codigo.lowercase()}|${item.nombre.lowercase()}|${item.unidad.lowercase()}"
               if (seenKeys.add(key)) {
-                allProducts.add(item.copy(tempId = nextTempId++))
+                val assignedId = nextTempId++
+                allProducts.add(item.copy(tempId = assignedId))
+                parsed.metadataByTempId[item.tempId]?.let { allMeta[assignedId] = it }
               }
             }
           }.onFailure { err ->
             if (err is CancellationException) throw err
-            // Si el lote de varias páginas se truncó por MAX_TOKENS, reintentar página por página
             if (err is OutputTruncatedException && batchImages.size > 1) {
               for (singlePage in batchImages) {
                 ensureActive()
                 onProgress(singlePage.first, totalPages, "Página ${singlePage.first} densa: extrayendo individualmente...")
                 val singleRes = callGeminiWithRetry(cleanKey, model, listOf(singlePage))
                 singleRes.onSuccess { txt ->
-                  val parsed = GeminiResponseParser.parseProductsJson(txt, defaultPage = singlePage.first, startTempId = nextTempId)
-                  for (item in parsed) {
+                  val parsed = GeminiResponseParser.parseBatchJson(txt, defaultPage = singlePage.first, startTempId = nextTempId)
+                  if (detectedMoneda == null) detectedMoneda = parsed.monedaCatalogo
+                  if (detectedIva == null) detectedIva = parsed.modoIva
+                  for (item in parsed.productos) {
                     val key = "${item.codigo.lowercase()}|${item.nombre.lowercase()}|${item.unidad.lowercase()}"
-                    if (seenKeys.add(key)) allProducts.add(item.copy(tempId = nextTempId++))
+                    if (seenKeys.add(key)) {
+                      val assignedId = nextTempId++
+                      allProducts.add(item.copy(tempId = assignedId))
+                      parsed.metadataByTempId[item.tempId]?.let { allMeta[assignedId] = it }
+                    }
                   }
                 }.onFailure { sErr ->
                   if (sErr is CancellationException) throw sErr
@@ -207,6 +266,9 @@ class GeminiCatalogExtractor {
       productos = allProducts,
       paginasProcesadas = totalPages,
       advertencia = warning,
+      metadataByTempId = allMeta,
+      monedaSugerida = detectedMoneda,
+      modoIvaSugerido = detectedIva,
     )
   }
 
@@ -222,8 +284,11 @@ class GeminiCatalogExtractor {
 
     val total = imageFiles.size
     val allProducts = mutableListOf<ProductoImportado>()
+    val allMeta = mutableMapOf<Int, ParsedGeminiProductMeta>()
     val seenKeys = mutableSetOf<String>()
     var nextTempId = 1
+    var detectedMoneda: MonedaCatalogo? = null
+    var detectedIva: ModoIvaCatalogo? = null
     val failedBatches = mutableListOf<String>()
 
     val batchSize = 3
@@ -259,15 +324,19 @@ class GeminiCatalogExtractor {
           pageImages = batchImages,
         )
         batchResult.onSuccess { modelText ->
-          val parsed = GeminiResponseParser.parseProductsJson(
+          val parsed = GeminiResponseParser.parseBatchJson(
             rawModelText = modelText,
             defaultPage = idx + 1,
             startTempId = nextTempId,
           )
-          for (item in parsed) {
+          if (detectedMoneda == null) detectedMoneda = parsed.monedaCatalogo
+          if (detectedIva == null) detectedIva = parsed.modoIva
+          for (item in parsed.productos) {
             val key = "${item.codigo.lowercase()}|${item.nombre.lowercase()}|${item.unidad.lowercase()}"
             if (seenKeys.add(key)) {
-              allProducts.add(item.copy(tempId = nextTempId++))
+              val assignedId = nextTempId++
+              allProducts.add(item.copy(tempId = assignedId))
+              parsed.metadataByTempId[item.tempId]?.let { allMeta[assignedId] = it }
             }
           }
         }.onFailure { err ->
@@ -278,10 +347,16 @@ class GeminiCatalogExtractor {
               onProgress(singleImg.first, total, "Imagen ${singleImg.first} densa: extrayendo individualmente...")
               val singleRes = callGeminiWithRetry(cleanKey, model, listOf(singleImg))
               singleRes.onSuccess { txt ->
-                val parsed = GeminiResponseParser.parseProductsJson(txt, defaultPage = singleImg.first, startTempId = nextTempId)
-                for (item in parsed) {
+                val parsed = GeminiResponseParser.parseBatchJson(txt, defaultPage = singleImg.first, startTempId = nextTempId)
+                if (detectedMoneda == null) detectedMoneda = parsed.monedaCatalogo
+                if (detectedIva == null) detectedIva = parsed.modoIva
+                for (item in parsed.productos) {
                   val key = "${item.codigo.lowercase()}|${item.nombre.lowercase()}|${item.unidad.lowercase()}"
-                  if (seenKeys.add(key)) allProducts.add(item.copy(tempId = nextTempId++))
+                  if (seenKeys.add(key)) {
+                    val assignedId = nextTempId++
+                    allProducts.add(item.copy(tempId = assignedId))
+                    parsed.metadataByTempId[item.tempId]?.let { allMeta[assignedId] = it }
+                  }
                 }
               }.onFailure { sErr ->
                 if (sErr is CancellationException) throw sErr
@@ -320,6 +395,9 @@ class GeminiCatalogExtractor {
       productos = allProducts,
       paginasProcesadas = total,
       advertencia = warning,
+      metadataByTempId = allMeta,
+      monedaSugerida = detectedMoneda,
+      modoIvaSugerido = detectedIva,
     )
   }
 
@@ -336,14 +414,16 @@ class GeminiCatalogExtractor {
     require(cleanKey.isNotEmpty()) { "Configura primero tu clave API gratuita de Gemini." }
     require(rawText.isNotBlank()) { "El texto está vacío." }
 
-    val chunks = splitTextIntoChunks(rawText, maxCharsPerChunk = 14_000)
+    val chunks = splitTextIntoChunks(rawText, maxCharsPerChunk = 14_000).toMutableList()
     val allProducts = mutableListOf<ProductoImportado>()
     val seenKeys = mutableSetOf<String>()
     var nextTempId = 1
     var lastError: String? = null
 
-    for ((chunkIdx, chunk) in chunks.withIndex()) {
+    var chunkIdx = 0
+    while (chunkIdx < chunks.size) {
       ensureActive()
+      val chunk = chunks[chunkIdx]
       onProgress(
         chunkIdx + 1,
         chunks.size,
@@ -364,11 +444,24 @@ class GeminiCatalogExtractor {
             allProducts.add(item.copy(tempId = nextTempId++))
           }
         }
+        chunkIdx++
       }.onFailure { err ->
         if (err is CancellationException) throw err
-        lastError = err.localizedMessage ?: "error temporal"
+        if (err is OutputTruncatedException && chunk.length > 1500) {
+          val half = splitTextInHalf(chunk)
+          if (half != null) {
+            chunks[chunkIdx] = half.first
+            chunks.add(chunkIdx + 1, half.second)
+          } else {
+            lastError = err.localizedMessage ?: "salida truncada"
+            chunkIdx++
+          }
+        } else {
+          lastError = err.localizedMessage ?: "error temporal"
+          chunkIdx++
+        }
       }
-      if (chunkIdx + 1 < chunks.size) delay(900L)
+      if (chunkIdx < chunks.size) delay(900L)
     }
 
     val warning = when {
@@ -445,6 +538,123 @@ class GeminiCatalogExtractor {
     val resp = callGeminiPayloadWithRetry(apiKey = cleanKey, model = model, payload = payload).getOrNull()
       ?: return@withContext null
     LogoBoxParser.parseGeminiLogoResponse(resp)
+  }
+
+  /**
+   * Lee una factura o nota de entrega de proveedor (PDF o foto) para 3-Way Matching
+   * automático contra los ítems de una Orden de Compra.
+   */
+  suspend fun auditInvoiceFile(
+    file: File,
+    isPdf: Boolean,
+    apiKey: String,
+    model: String,
+  ): Result<InvoiceAuditResult> = withContext(Dispatchers.IO) {
+    runCatching {
+      val cleanKey = apiKey.trim()
+      require(cleanKey.isNotEmpty()) { "Configura tu clave API de Gemini." }
+      require(file.exists()) { "El archivo de factura no existe." }
+
+      val inlineMime: String
+      val inlineB64: String
+      if (isPdf) {
+        require(file.length() <= MAX_NATIVE_PDF_BYTES) { "El PDF supera el límite de 10 MB." }
+        inlineMime = "application/pdf"
+        inlineB64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+      } else {
+        val bmp = MlKitImageOcrExtractor.decodeScaledBitmap(file, maxDimension = 1600)
+          ?: error("No se pudo decodificar la imagen de la factura.")
+        val bytes = try {
+          val baos = ByteArrayOutputStream()
+          bmp.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+          baos.toByteArray()
+        } finally {
+          bmp.recycle()
+        }
+        inlineMime = "image/jpeg"
+        inlineB64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+      }
+
+      val prompt = """
+        Analiza esta factura o nota de entrega de un proveedor y devuelve ÚNICAMENTE un JSON válido.
+        Extrae:
+        - "numeroFactura": número de factura, control o nota de entrega ("" si no se ve).
+        - "moneda": "USD" o "VES" según los montos.
+        - "subtotal", "iva", "total": números decimales (null si no aparecen).
+        - "lineas": arreglo con cada producto facturado:
+          - "codigo": SKU/EAN si existe ("" si no).
+          - "nombre": descripción limpia del producto.
+          - "cantidad": cantidad facturada/entregada.
+          - "costoUnitario": precio/costo unitario facturado (sin símbolo de moneda).
+          - "subtotal": subtotal de esa línea si aparece.
+      """.trimIndent()
+
+      val parts = JSONArray()
+        .put(JSONObject().put("text", prompt))
+        .put(
+          JSONObject().put(
+            "inline_data",
+            JSONObject()
+              .put("mime_type", inlineMime)
+              .put("data", inlineB64),
+          )
+        )
+
+      val lineProps = JSONObject()
+        .put("codigo", JSONObject().put("type", "STRING"))
+        .put("nombre", JSONObject().put("type", "STRING"))
+        .put("cantidad", JSONObject().put("type", "NUMBER").put("nullable", true))
+        .put("costoUnitario", JSONObject().put("type", "NUMBER").put("nullable", true))
+        .put("subtotal", JSONObject().put("type", "NUMBER").put("nullable", true))
+
+      val schema = JSONObject()
+        .put("type", "OBJECT")
+        .put(
+          "properties",
+          JSONObject()
+            .put("numeroFactura", JSONObject().put("type", "STRING"))
+            .put("moneda", JSONObject().put("type", "STRING"))
+            .put("subtotal", JSONObject().put("type", "NUMBER").put("nullable", true))
+            .put("iva", JSONObject().put("type", "NUMBER").put("nullable", true))
+            .put("total", JSONObject().put("type", "NUMBER").put("nullable", true))
+            .put(
+              "lineas",
+              JSONObject()
+                .put("type", "ARRAY")
+                .put(
+                  "items",
+                  JSONObject()
+                    .put("type", "OBJECT")
+                    .put("properties", lineProps)
+                    .put("required", JSONArray().put("nombre")),
+                ),
+            ),
+        )
+        .put("required", JSONArray().put("lineas"))
+
+      val payload = JSONObject()
+        .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+        .put(
+          "generationConfig",
+          JSONObject()
+            .put("maxOutputTokens", 16384)
+            .put("responseMimeType", "application/json")
+            .put("responseSchema", schema)
+            .put("thinkingConfig", JSONObject().put("thinkingBudget", 0)),
+        )
+
+      val rawText = callGeminiPayloadWithRetry(cleanKey, model, payload).getOrThrow()
+      InvoiceAuditParser.parseGeminiInvoiceJson(rawText)
+    }
+  }
+
+  private fun splitTextInHalf(text: String): Pair<String, String>? {
+    val lines = text.lines()
+    if (lines.size < 2) return null
+    val mid = lines.size / 2
+    val first = lines.subList(0, mid).joinToString("\n")
+    val second = lines.subList(mid, lines.size).joinToString("\n")
+    return if (first.isNotBlank() && second.isNotBlank()) first to second else null
   }
 
   private fun splitTextIntoChunks(rawText: String, maxCharsPerChunk: Int): List<String> {
@@ -592,6 +802,10 @@ class GeminiCatalogExtractor {
       8. "precioTexto": texto literal del costo tal cual figura en el catálogo (ej. "${'$'}24.50", "Ref. 18,00", "Bs. 950,00") o "" si no hay precio visible.
       9. "categoria": rubro o línea del producto (ej. "Café", "Arroz", "Enlatados", "Lácteos", "Bebidas", etc.).
       10. "pagina": número entero exacto de la imagen/página donde aparece el producto (según la etiqueta "Página N" antes de cada imagen).
+      11. "unidadesPorEmpaque": número entero/decimal de unidades dentro del bulto/caja/pack si se indica (null si no se indica).
+      12. "esGravado": true si aparece marcado como gravado/con IVA (G), false si indica exento (E), null si no especifica.
+      13. "foto_box_2d": [ymin, xmin, ymax, xmax] en enteros 0..1000 encerrando ajustadamente la foto del producto si hay fotografía visible en la página (o [] si solo es tabla de texto).
+      Adicionalmente, devuelve a nivel raíz "monedaCatalogo" ("USD" o "VES"), "modoIva" ("INCLUIDO", "SOLO_GRAVADOS" o "TODO_CATALOGO") y "tasaReferenciaBs" (número si aparece tasa BCV, o null).
     """.trimIndent()
 
     parts.put(JSONObject().put("text", prompt))
@@ -608,6 +822,33 @@ class GeminiCatalogExtractor {
       )
     }
 
+    return wrapCatalogSchemaPayload(parts)
+  }
+
+  private fun buildNativePdfRequestPayload(pdfBase64: String, pageCount: Int): JSONObject {
+    val parts = JSONArray()
+      .put(
+        JSONObject().put(
+          "text",
+          """
+          Eres un extractor de catálogos comerciales de proveedores en formato PDF ($pageCount páginas).
+          Devuelve ÚNICAMENTE un JSON válido con "monedaCatalogo" ("USD"|"VES"), "modoIva" ("INCLUIDO"|"SOLO_GRAVADOS"|"TODO_CATALOGO"), "tasaReferenciaBs" (number|null) y "productos".
+          Extrae TODOS los productos con su nombre comercial limpio, código/EAN real, unidad/empaque de pedido, COSTO mayorista de compra (ignora PVP al público), categoria, pagina (1..$pageCount), unidadesPorEmpaque, esGravado y foto_box_2d ([ymin,xmin,ymax,xmax] 0..1000 si hay foto del producto).
+          """.trimIndent(),
+        )
+      )
+      .put(
+        JSONObject().put(
+          "inline_data",
+          JSONObject()
+            .put("mime_type", "application/pdf")
+            .put("data", pdfBase64),
+        )
+      )
+    return wrapCatalogSchemaPayload(parts)
+  }
+
+  private fun wrapCatalogSchemaPayload(parts: JSONArray): JSONObject {
     val itemProperties = JSONObject()
       .put("codigo", JSONObject().put("type", "STRING"))
       .put("nombre", JSONObject().put("type", "STRING"))
@@ -616,23 +857,35 @@ class GeminiCatalogExtractor {
       .put("precioTexto", JSONObject().put("type", "STRING"))
       .put("categoria", JSONObject().put("type", "STRING"))
       .put("pagina", JSONObject().put("type", "INTEGER"))
+      .put("unidadesPorEmpaque", JSONObject().put("type", "NUMBER").put("nullable", true))
+      .put("esGravado", JSONObject().put("type", "BOOLEAN").put("nullable", true))
+      .put(
+        "foto_box_2d",
+        JSONObject()
+          .put("type", "ARRAY")
+          .put("items", JSONObject().put("type", "INTEGER")),
+      )
 
     val schema = JSONObject()
       .put("type", "OBJECT")
       .put(
         "properties",
-        JSONObject().put(
-          "productos",
-          JSONObject()
-            .put("type", "ARRAY")
-            .put(
-              "items",
-              JSONObject()
-                .put("type", "OBJECT")
-                .put("properties", itemProperties)
-                .put("required", JSONArray().put("nombre").put("codigo").put("unidad").put("categoria").put("pagina")),
-            ),
-        ),
+        JSONObject()
+          .put("monedaCatalogo", JSONObject().put("type", "STRING").put("nullable", true))
+          .put("modoIva", JSONObject().put("type", "STRING").put("nullable", true))
+          .put("tasaReferenciaBs", JSONObject().put("type", "NUMBER").put("nullable", true))
+          .put(
+            "productos",
+            JSONObject()
+              .put("type", "ARRAY")
+              .put(
+                "items",
+                JSONObject()
+                  .put("type", "OBJECT")
+                  .put("properties", itemProperties)
+                  .put("required", JSONArray().put("nombre").put("codigo").put("unidad").put("categoria").put("pagina")),
+              ),
+          ),
       )
       .put("required", JSONArray().put("productos"))
 
@@ -643,11 +896,12 @@ class GeminiCatalogExtractor {
         JSONObject()
           .put("maxOutputTokens", 32768)
           .put("responseMimeType", "application/json")
-          .put("responseSchema", schema),
+          .put("responseSchema", schema)
+          .put("thinkingConfig", JSONObject().put("thinkingBudget", 0)),
       )
   }
 
-  private fun postGenerateContent(apiKey: String, model: String, body: JSONObject): String {
+  private fun postGenerateContent(apiKey: String, model: String, body: JSONObject, allowThinkingFallback: Boolean = true): String {
     val safeModel = URLEncoder.encode(model.trim(), "UTF-8")
     val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent"
     val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -667,6 +921,15 @@ class GeminiCatalogExtractor {
       val status = conn.responseCode
       val stream = if (status in 200..299) conn.inputStream else conn.errorStream
       val rawResponse = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+
+      if (status == 400 && allowThinkingFallback &&
+        body.optJSONObject("generationConfig")?.has("thinkingConfig") == true &&
+        rawResponse.contains("thinking", ignoreCase = true)
+      ) {
+        val retryBody = JSONObject(body.toString())
+        retryBody.optJSONObject("generationConfig")?.remove("thinkingConfig")
+        return postGenerateContent(apiKey, model, retryBody, allowThinkingFallback = false)
+      }
 
       if (status in setOf(408, 429, 500, 502, 503, 504)) {
         val retryAfterSec = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()
@@ -733,4 +996,8 @@ class GeminiCatalogExtractor {
   ) : Exception(message)
   private class ModelUnavailableException(message: String) : Exception(message)
   private class OutputTruncatedException(message: String) : Exception(message)
+
+  companion object {
+    private const val MAX_NATIVE_PDF_BYTES = 10L * 1024L * 1024L
+  }
 }

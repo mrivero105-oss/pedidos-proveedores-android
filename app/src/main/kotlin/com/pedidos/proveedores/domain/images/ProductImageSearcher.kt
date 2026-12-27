@@ -42,7 +42,9 @@ class ProductImageSearcher(
   private val context: Context,
 ) {
 
-  private val previewCache = object : LruCache<String, Bitmap>(64) {}
+  private val previewCache = object : LruCache<String, Bitmap>(8 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+  }
 
   suspend fun searchCandidates(
     productName: String,

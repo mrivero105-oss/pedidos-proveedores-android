@@ -1,18 +1,22 @@
 package com.pedidos.proveedores.domain.isaacpos
 
 import com.pedidos.proveedores.domain.model.IsaacPosProducto
+import com.pedidos.proveedores.domain.model.SyncHeartbeat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.Instant
 
 /**
  * Cliente REST hacia Supabase (PostgREST) para Isaac POS.
@@ -38,11 +42,81 @@ class IsaacPosClient {
     val productosSincronizados: Int,
   )
 
+  data class AuthSession(
+    val email: String,
+    val accessToken: String,
+    val refreshToken: String,
+  )
+
   private val rpcJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+  suspend fun signInWithPassword(
+    supabaseUrl: String,
+    apiKey: String,
+    email: String,
+    password: String,
+  ): Result<AuthSession> = withContext(Dispatchers.IO) {
+    runCatching {
+      val baseUrl = validateBaseUrl(supabaseUrl)
+      val key = apiKey.trim()
+      val cleanEmail = email.trim()
+      require(key.isNotEmpty() && cleanEmail.isNotEmpty() && password.isNotEmpty()) {
+        "Completa URL, clave Publishable, correo y contraseña."
+      }
+      val payload = buildJsonObject {
+        put("email", cleanEmail)
+        put("password", password)
+      }.toString()
+      val resp = httpPostJson(
+        url = "$baseUrl/auth/v1/token?grant_type=password",
+        apiKey = key,
+        jsonBody = payload,
+      )
+      if (resp.status !in 200..299) {
+        error(buildHttpErrorMessage(resp.status, resp.body))
+      }
+      val obj = rpcJson.parseToJsonElement(resp.body).jsonObject
+      val access = obj["access_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+      val refresh = obj["refresh_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+      require(access.isNotBlank()) { "Supabase Auth no devolvió un token válido." }
+      AuthSession(email = cleanEmail, accessToken = access, refreshToken = refresh)
+    }
+  }
+
+  suspend fun fetchLatestSyncHeartbeat(
+    supabaseUrl: String,
+    apiKey: String,
+    bearerToken: String = "",
+  ): SyncHeartbeat? = withContext(Dispatchers.IO) {
+    runCatching {
+      val baseUrl = validateBaseUrl(supabaseUrl)
+      val key = apiKey.trim()
+      if (key.isEmpty()) return@runCatching null
+      val resp = httpGet(
+        url = "$baseUrl/rest/v1/cloud_sync_runs?select=source,status,products_synced,suppliers_synced,message,finished_at&order=finished_at.desc&limit=1",
+        apiKey = key,
+        bearerToken = bearerToken,
+      )
+      if (resp.status !in 200..299) return@runCatching null
+      val arr = rpcJson.parseToJsonElement(resp.body).jsonArray
+      val first = arr.firstOrNull()?.jsonObject ?: return@runCatching null
+      val finishedIso = first["finished_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
+      val finishedMs = runCatching { Instant.parse(finishedIso).toEpochMilli() }.getOrDefault(0L)
+      SyncHeartbeat(
+        source = first["source"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "pc" },
+        status = first["status"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "ok" },
+        lastRunAtMillis = finishedMs,
+        productsSynced = first["products_synced"]?.jsonPrimitive?.intOrNull ?: 0,
+        suppliersSynced = first["suppliers_synced"]?.jsonPrimitive?.intOrNull ?: 0,
+        message = first["message"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+      )
+    }.getOrNull()
+  }
 
   suspend fun testConnection(
     supabaseUrl: String,
     apiKey: String,
+    bearerToken: String = "",
   ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
       val baseUrl = validateBaseUrl(supabaseUrl)
@@ -52,10 +126,12 @@ class IsaacPosClient {
       val provResp = httpGet(
         url = "$baseUrl/rest/v1/cloud_proveedores?select=id&activo=eq.true&limit=1",
         apiKey = key,
+        bearerToken = bearerToken,
       )
       val viewResp = httpGet(
         url = "$baseUrl/rest/v1/v_isaac_pos_productos_por_proveedor?select=producto_id&limit=1",
         apiKey = key,
+        bearerToken = bearerToken,
       )
       if (provResp.status in 200..299 && viewResp.status in 200..299) {
         return@runCatching "Conexión exitosa con Isaac POS (proveedores y productos sin proveedor)"
@@ -69,6 +145,7 @@ class IsaacPosClient {
   suspend fun fetchAllProducts(
     supabaseUrl: String,
     apiKey: String,
+    bearerToken: String = "",
     defaultLowStock: Double = 5.0,
     onProgress: (fetchedCount: Int, statusText: String) -> Unit = { _, _ -> },
   ): FetchResult = withContext(Dispatchers.IO) {
@@ -81,6 +158,7 @@ class IsaacPosClient {
     val providersResp = httpGet(
       url = "$baseUrl/rest/v1/cloud_proveedores?select=nombre,telefono_whatsapp,notas,activo&activo=eq.true&order=nombre.asc",
       apiKey = key,
+      bearerToken = bearerToken,
     )
     if (providersResp.status !in 200..299 && providersResp.status != 404) {
       error(buildHttpErrorMessage(providersResp.status, providersResp.body))
@@ -97,6 +175,7 @@ class IsaacPosClient {
       baseUrl = baseUrl,
       resourcePath = "v_isaac_pos_productos_por_proveedor?select=*&order=proveedor_nombre.asc.nullslast,producto_nombre.asc",
       apiKey = key,
+      bearerToken = bearerToken,
       defaultLowStock = defaultLowStock,
       onProgress = onProgress,
     )
@@ -123,6 +202,7 @@ class IsaacPosClient {
     unidadPedido: String? = null,
     costoUnitario: Double? = null,
     replaceExisting: Boolean = true,
+    bearerToken: String = "",
   ): Result<PushAssignmentResult> = withContext(Dispatchers.IO) {
     runCatching {
       val baseUrl = validateBaseUrl(supabaseUrl)
@@ -151,6 +231,7 @@ class IsaacPosClient {
           url = "$baseUrl/rest/v1/rpc/rpc_assign_products_to_provider",
           apiKey = key,
           jsonBody = payload,
+          bearerToken = bearerToken,
         )
         if (resp.status == 404) {
           error("Falta aplicar el script supabase/003_sync_asignaciones_proveedores.sql en Supabase para guardar en el servidor.")
@@ -178,6 +259,7 @@ class IsaacPosClient {
     baseUrl: String,
     resourcePath: String,
     apiKey: String,
+    bearerToken: String = "",
     defaultLowStock: Double,
     onProgress: (fetchedCount: Int, statusText: String) -> Unit,
   ): List<IsaacPosProducto>? {
@@ -191,6 +273,7 @@ class IsaacPosClient {
       val resp = httpGet(
         url = "$baseUrl/rest/v1/$resourcePath",
         apiKey = apiKey,
+        bearerToken = bearerToken,
         rangeHeader = rangeHeader,
       )
 
@@ -225,6 +308,7 @@ class IsaacPosClient {
   private fun httpGet(
     url: String,
     apiKey: String,
+    bearerToken: String = "",
     rangeHeader: String? = null,
   ): HttpResp {
     val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -232,8 +316,9 @@ class IsaacPosClient {
       connectTimeout = 15_000
       readTimeout = 30_000
       setRequestProperty("apikey", apiKey)
-      if (apiKey.startsWith("eyJ")) {
-        setRequestProperty("Authorization", "Bearer $apiKey")
+      when {
+        bearerToken.isNotBlank() -> setRequestProperty("Authorization", "Bearer $bearerToken")
+        apiKey.startsWith("eyJ") -> setRequestProperty("Authorization", "Bearer $apiKey")
       }
       setRequestProperty("Accept", "application/json")
       setRequestProperty("Range-Unit", "items")
@@ -255,6 +340,7 @@ class IsaacPosClient {
     url: String,
     apiKey: String,
     jsonBody: String,
+    bearerToken: String = "",
   ): HttpResp {
     val conn = (URL(url).openConnection() as HttpURLConnection).apply {
       requestMethod = "POST"
@@ -262,8 +348,9 @@ class IsaacPosClient {
       readTimeout = 30_000
       doOutput = true
       setRequestProperty("apikey", apiKey)
-      if (apiKey.startsWith("eyJ")) {
-        setRequestProperty("Authorization", "Bearer $apiKey")
+      when {
+        bearerToken.isNotBlank() -> setRequestProperty("Authorization", "Bearer $bearerToken")
+        apiKey.startsWith("eyJ") -> setRequestProperty("Authorization", "Bearer $apiKey")
       }
       setRequestProperty("Accept", "application/json")
       setRequestProperty("Content-Type", "application/json; charset=UTF-8")

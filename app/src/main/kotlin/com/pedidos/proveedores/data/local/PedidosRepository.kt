@@ -24,6 +24,7 @@ import com.pedidos.proveedores.domain.model.MonedaCatalogo
 import com.pedidos.proveedores.domain.model.Pedido
 import com.pedidos.proveedores.domain.model.PedidoEstado
 import com.pedidos.proveedores.domain.model.PedidoItem
+import com.pedidos.proveedores.domain.model.PedidoPago
 import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.ProductoImportado
 import com.pedidos.proveedores.domain.model.Proveedor
@@ -92,6 +93,10 @@ interface PedidosRepository {
   fun setLowStockThreshold(threshold: Double)
   suspend fun loadSavedOrderDraftJson(): String?
   suspend fun saveOrderDraftJson(draftJson: String?)
+  suspend fun loadAllOrderDraftsJson(): Map<Long, String>
+  suspend fun saveOrderDraftForProveedor(proveedorId: Long, draftJson: String?)
+  suspend fun addPedidoPago(pago: PedidoPago): Long
+  suspend fun deletePedidoPago(pagoId: Long)
 
   suspend fun syncIsaacPosProducts(
     remoteProducts: List<IsaacPosProducto>,
@@ -161,6 +166,9 @@ class SqlitePedidosRepository(
 
   override suspend fun loadSavedOrderDraftJson(): String? = withContext(Dispatchers.IO) {
     val db = dbHelper.readableDatabase
+    db.rawQuery("SELECT draft_json FROM order_drafts ORDER BY updated_at DESC LIMIT 1", null).use { c ->
+      if (c.moveToFirst()) return@withContext c.getString(0)
+    }
     db.rawQuery("SELECT draft_json FROM order_draft WHERE id = 1", null).use { c ->
       if (c.moveToFirst()) c.getString(0) else null
     }
@@ -171,6 +179,7 @@ class SqlitePedidosRepository(
       val db = dbHelper.writableDatabase
       if (draftJson.isNullOrBlank()) {
         db.delete("order_draft", "id = 1", null)
+        db.delete("order_drafts", "proveedor_id = 0", null)
       } else {
         val cv = ContentValues().apply {
           put("id", 1)
@@ -186,6 +195,163 @@ class SqlitePedidosRepository(
       }
     }
     Unit
+  }
+
+  override suspend fun loadAllOrderDraftsJson(): Map<Long, String> = withContext(Dispatchers.IO) {
+    val result = linkedMapOf<Long, String>()
+    val db = dbHelper.readableDatabase
+    db.rawQuery("SELECT proveedor_id, draft_json FROM order_drafts ORDER BY updated_at DESC", null).use { c ->
+      while (c.moveToNext()) {
+        val provId = c.getLong(0)
+        val raw = c.getString(1)
+        if (raw.isNotBlank()) result[provId] = raw
+      }
+    }
+    result
+  }
+
+  override suspend fun saveOrderDraftForProveedor(proveedorId: Long, draftJson: String?): Unit = withContext(Dispatchers.IO) {
+    dbMutex.withLock {
+      val db = dbHelper.writableDatabase
+      if (draftJson.isNullOrBlank()) {
+        db.delete("order_drafts", "proveedor_id = ?", arrayOf(proveedorId.toString()))
+      } else {
+        val cv = ContentValues().apply {
+          put("proveedor_id", proveedorId)
+          put("draft_json", draftJson)
+          put("updated_at", System.currentTimeMillis())
+        }
+        db.insertWithOnConflict(
+          "order_drafts",
+          null,
+          cv,
+          android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE,
+        )
+      }
+    }
+    Unit
+  }
+
+  override suspend fun addPedidoPago(pago: PedidoPago): Long = withContext(Dispatchers.IO) {
+    require(pago.monto > 0.0 && pago.monto.isFinite()) { "El monto del abono debe ser mayor que 0." }
+    dbMutex.withLock {
+      val db = dbHelper.writableDatabase
+      var newId = 0L
+      db.beginTransaction()
+      try {
+        val cv = ContentValues().apply {
+          put("pedido_id", pago.pedidoId)
+          put("monto", pago.monto)
+          put("moneda", pago.moneda.name)
+          if (pago.tasaBcv != null && pago.tasaBcv > 0.0 && pago.tasaBcv.isFinite()) {
+            put("tasa_bcv", pago.tasaBcv)
+          } else {
+            putNull("tasa_bcv")
+          }
+          put("metodo", pago.metodo.trim().ifBlank { "Transferencia" })
+          put("referencia", pago.referencia.trim())
+          if (!pago.comprobanteRuta.isNullOrBlank()) {
+            put("comprobante_ruta", pago.comprobanteRuta.trim())
+          } else {
+            putNull("comprobante_ruta")
+          }
+          put("registrado_en", pago.registradoEn)
+          put("notas", pago.notas.trim())
+        }
+        newId = db.insertOrThrow("pedido_pagos", null, cv)
+        recalculatePedidoPaymentTotals(db, pago.pedidoId)
+        db.setTransactionSuccessful()
+      } finally {
+        db.endTransaction()
+      }
+      reloadTables(pedidos = true, proveedores = true)
+      newId
+    }
+  }
+
+  override suspend fun deletePedidoPago(pagoId: Long): Unit = withContext(Dispatchers.IO) {
+    dbMutex.withLock {
+      val db = dbHelper.writableDatabase
+      var receiptPath: String? = null
+      db.beginTransaction()
+      try {
+        var pedidoId: Long? = null
+        db.rawQuery(
+          "SELECT pedido_id, comprobante_ruta FROM pedido_pagos WHERE id = ?",
+          arrayOf(pagoId.toString()),
+        ).use { c ->
+          if (c.moveToFirst()) {
+            pedidoId = c.getLong(0)
+            receiptPath = c.getStringOrNull(1)
+          }
+        }
+        db.delete("pedido_pagos", "id = ?", arrayOf(pagoId.toString()))
+        if (pedidoId != null) {
+          recalculatePedidoPaymentTotals(db, pedidoId)
+        }
+        db.setTransactionSuccessful()
+      } finally {
+        db.endTransaction()
+      }
+      receiptPath?.takeIf { it.isNotBlank() }?.let { path ->
+        runCatching { File(path).delete() }
+      }
+      reloadTables(pedidos = true, proveedores = true)
+    }
+    Unit
+  }
+
+  private fun recalculatePedidoPaymentTotals(db: android.database.sqlite.SQLiteDatabase, pedidoId: Long) {
+    var orderMoneda = MonedaCatalogo.USD
+    var orderTotal = 0.0
+    db.rawQuery(
+      """
+      SELECT p.moneda,
+             COALESCE((
+               SELECT SUM(
+                 COALESCE(pi.costo_facturado, pi.precio_unitario, 0.0) *
+                 CASE WHEN p.recibido_en IS NOT NULL THEN COALESCE(pi.cantidad_recibida, pi.cantidad) ELSE pi.cantidad END
+               )
+               FROM pedido_items pi
+               WHERE pi.pedido_id = p.id
+             ), 0.0)
+      FROM pedidos p
+      WHERE p.id = ?
+      """.trimIndent(),
+      arrayOf(pedidoId.toString()),
+    ).use { c ->
+      if (c.moveToFirst()) {
+        orderMoneda = MonedaCatalogo.fromDb(c.getStringOrNull(0))
+        orderTotal = c.getDouble(1)
+      }
+    }
+
+    var sumPaid = 0.0
+    db.rawQuery(
+      "SELECT id, pedido_id, monto, moneda, tasa_bcv FROM pedido_pagos WHERE pedido_id = ?",
+      arrayOf(pedidoId.toString()),
+    ).use { c ->
+      while (c.moveToNext()) {
+        val payment = PedidoPago(
+          id = c.getLong(0),
+          pedidoId = c.getLong(1),
+          monto = c.getDouble(2),
+          moneda = MonedaCatalogo.fromDb(c.getStringOrNull(3)),
+          tasaBcv = c.getDoubleOrNull(4),
+        )
+        sumPaid += payment.montoEnMonedaPedido(orderMoneda)
+      }
+    }
+    val newEstado = when {
+      orderTotal > 0.0 && sumPaid >= orderTotal - 0.005 -> EstadoPagoPedido.PAGADO
+      sumPaid > 0.005 -> EstadoPagoPedido.ABONADO
+      else -> EstadoPagoPedido.PENDIENTE
+    }
+    val cv = ContentValues().apply {
+      put("monto_pagado", sumPaid.coerceAtLeast(0.0))
+      put("estado_pago", newEstado.name)
+    }
+    db.update("pedidos", cv, "id = ?", arrayOf(pedidoId.toString()))
   }
 
   private val _proveedoresResumen = MutableStateFlow<List<ProveedorResumen>>(emptyList())
@@ -1455,7 +1621,16 @@ class SqlitePedidosRepository(
 
   override suspend fun deletePedido(pedidoId: Long) = withContext(Dispatchers.IO) {
     dbMutex.withLock {
-      dbHelper.writableDatabase.delete("pedidos", "id = ?", arrayOf(pedidoId.toString()))
+      val db = dbHelper.writableDatabase
+      val receiptPaths = mutableListOf<String>()
+      db.rawQuery(
+        "SELECT comprobante_ruta FROM pedido_pagos WHERE pedido_id = ? AND comprobante_ruta IS NOT NULL",
+        arrayOf(pedidoId.toString()),
+      ).use { c ->
+        while (c.moveToNext()) c.getStringOrNull(0)?.takeIf { it.isNotBlank() }?.let { receiptPaths.add(it) }
+      }
+      db.delete("pedidos", "id = ?", arrayOf(pedidoId.toString()))
+      receiptPaths.distinct().forEach { path -> runCatching { File(path).delete() } }
       reloadTables(pedidos = true, proveedores = true)
     }
   }
@@ -2006,6 +2181,32 @@ class SqlitePedidosRepository(
       }
     }
 
+    val pagosByPedido = mutableMapOf<Long, MutableList<PedidoPago>>()
+    db.rawQuery(
+      """
+      SELECT id, pedido_id, monto, moneda, tasa_bcv, metodo, referencia, comprobante_ruta, registrado_en, notas
+      FROM pedido_pagos
+      ORDER BY registrado_en DESC, id DESC
+      """.trimIndent(),
+      null,
+    ).use { c ->
+      while (c.moveToNext()) {
+        val pago = PedidoPago(
+          id = c.getLong(0),
+          pedidoId = c.getLong(1),
+          monto = c.getDouble(2),
+          moneda = MonedaCatalogo.fromDb(c.getStringOrNull(3)),
+          tasaBcv = c.getDoubleOrNull(4),
+          metodo = c.getStringOrNull(5).orEmpty().ifBlank { "Transferencia" },
+          referencia = c.getStringOrNull(6).orEmpty(),
+          comprobanteRuta = c.getStringOrNull(7),
+          registradoEn = c.getLong(8),
+          notas = c.getStringOrNull(9).orEmpty(),
+        )
+        pagosByPedido.getOrPut(pago.pedidoId) { mutableListOf() }.add(pago)
+      }
+    }
+
     val result = mutableListOf<Pedido>()
     db.rawQuery(
       """
@@ -2040,6 +2241,7 @@ class SqlitePedidosRepository(
             moneda = MonedaCatalogo.fromDb(c.getStringOrNull(15)),
             tasaAplicadaBs = c.getDoubleOrNull(16),
             items = itemsByPedido[id].orEmpty(),
+            pagos = pagosByPedido[id].orEmpty(),
           )
         )
       }

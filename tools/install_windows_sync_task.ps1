@@ -10,7 +10,8 @@
 param(
   [int]$IntervalMinutes = 15,
   [string]$TaskName = "IsaacPOS_Sync_Supabase",
-  [switch]$Bidirectional
+  [switch]$Bidirectional,
+  [switch]$RunWithoutLogon
 )
 
 $ErrorActionPreference = "Stop"
@@ -59,9 +60,10 @@ try {
     -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
 
+  $logonType = if ($RunWithoutLogon) { "S4U" } else { "Interactive" }
   $principal = New-ScheduledTaskPrincipal `
     -UserId "$env:USERDOMAIN\$env:USERNAME" `
-    -LogonType Interactive `
+    -LogonType $logonType `
     -RunLevel Limited
 
   Register-ScheduledTask `

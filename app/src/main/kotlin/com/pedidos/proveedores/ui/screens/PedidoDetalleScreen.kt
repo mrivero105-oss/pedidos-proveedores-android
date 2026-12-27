@@ -1,5 +1,8 @@
 package com.pedidos.proveedores.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,17 +27,23 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileCopy
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -59,8 +68,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.pedidos.proveedores.domain.model.EstadoPagoPedido
+import com.pedidos.proveedores.domain.model.MonedaCatalogo
 import com.pedidos.proveedores.domain.model.Pedido
 import com.pedidos.proveedores.domain.model.PedidoEstado
+import com.pedidos.proveedores.domain.model.PedidoPago
 import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.theme.HealthyStockGreen
 import com.pedidos.proveedores.ui.theme.LowStockAmber
@@ -75,11 +86,16 @@ import java.util.Locale
 fun PedidoDetalleScreen(
   pedido: Pedido?,
   businessProfileConfigured: Boolean = false,
+  currentBcvRateBs: Double = 0.0,
   onBack: () -> Unit,
   onUpdateEstado: (PedidoEstado) -> Unit,
   onUpdatePago: (estadoPago: EstadoPagoPedido, montoPagado: Double, fechaVencimiento: Long?) -> Unit = { _, _, _ -> },
+  onAddAbono: (monto: Double, moneda: MonedaCatalogo, tasaBcv: Double?, metodo: String, referencia: String, notas: String, receiptUri: Uri?) -> Unit = { _, _, _, _, _, _, _ -> },
+  onDeleteAbono: (Long) -> Unit = {},
   onOpenBusinessProfile: () -> Unit = {},
   onSharePurchaseOrderPdf: (Pedido) -> Unit = {},
+  onExportTabular: (pedido: Pedido, isXlsx: Boolean) -> Unit = { _, _ -> },
+  onSendDiscrepancyClaim: (Pedido) -> Unit = {},
   onOpenRecepcion: () -> Unit = {},
   onOpenWhatsAppPreview: (Pedido) -> Unit,
   onCopyOrderText: (Pedido) -> Unit,
@@ -96,6 +112,8 @@ fun PedidoDetalleScreen(
 
   var showDeleteConfirm by remember { mutableStateOf(false) }
   var showPartialPaymentDialog by remember { mutableStateOf(false) }
+  var showAddAbonoDialog by remember { mutableStateOf(false) }
+  var showExportMenu by remember { mutableStateOf(false) }
   val dateStr = remember(pedido.creadoEn) {
     SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.forLanguageTag("es-ES")).format(Date(pedido.creadoEn))
   }
@@ -119,6 +137,21 @@ fun PedidoDetalleScreen(
           }
         },
         actions = {
+          Box {
+            IconButton(onClick = { showExportMenu = true }) {
+              Icon(Icons.Rounded.FileDownload, contentDescription = "Exportar CSV o Excel")
+            }
+            DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
+              DropdownMenuItem(
+                text = { Text("Exportar Excel (.xlsx)") },
+                onClick = { showExportMenu = false; onExportTabular(pedido, true) },
+              )
+              DropdownMenuItem(
+                text = { Text("Exportar CSV") },
+                onClick = { showExportMenu = false; onExportTabular(pedido, false) },
+              )
+            }
+          }
           IconButton(onClick = onOpenBusinessProfile) {
             Icon(
               Icons.Rounded.Business,
@@ -221,6 +254,16 @@ fun PedidoDetalleScreen(
                   if (pedido.tieneRecepcionRegistrada) "Editar comparación de entrega"
                   else "Verificar entrega (Comparar)"
                 )
+              }
+              if (pedido.cantidadDiscrepanciasEntrega > 0) {
+                OutlinedButton(
+                  onClick = { onSendDiscrepancyClaim(pedido) },
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Icon(Icons.Rounded.ReportProblem, contentDescription = null, tint = LowStockAmber, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.width(8.dp))
+                  Text("Enviar reclamo por WhatsApp (${pedido.cantidadDiscrepanciasEntrega} dif.)")
+                }
               }
             }
 
@@ -462,11 +505,65 @@ fun PedidoDetalleScreen(
                   )
                 }
               }
-              TextButton(
-                onClick = { showPartialPaymentDialog = true },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-              ) {
-                Text("Editar pago", style = MaterialTheme.typography.labelMedium)
+              Row {
+                TextButton(
+                  onClick = { showAddAbonoDialog = true },
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                  Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(2.dp))
+                  Text("Abono", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(
+                  onClick = { showPartialPaymentDialog = true },
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                  Text("Venc.", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+            }
+
+            if (pedido.pagos.isNotEmpty()) {
+              Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                  text = "Historial de abonos (${pedido.pagos.size})",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                pedido.pagos.forEach { pago ->
+                  val pDate = SimpleDateFormat("dd/MM/yy", Locale.forLanguageTag("es-ES")).format(Date(pago.registradoEn))
+                  val pSym = if (pago.moneda == MonedaCatalogo.VES) "Bs. " else "$"
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      val refPart = if (pago.referencia.isNotBlank()) " · Ref. ${pago.referencia}" else ""
+                      val compPart = if (!pago.comprobanteRuta.isNullOrBlank()) " · Con foto" else ""
+                      Text(
+                        text = "${PriceParser.formatCurrency(pago.monto, pSym)} · ${pago.metodo}$refPart$compPart",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                      )
+                      val ratePart = if (pago.moneda != pedido.moneda && pago.tasaBcv != null && pago.tasaBcv > 0.0) {
+                        " · Tasa ${PriceParser.formatRate(pago.tasaBcv)}"
+                      } else ""
+                      Text(
+                        text = "$pDate$ratePart",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                    IconButton(
+                      onClick = { onDeleteAbono(pago.id) },
+                      modifier = Modifier.size(30.dp),
+                    ) {
+                      Icon(Icons.Rounded.Delete, contentDescription = "Borrar abono", modifier = Modifier.size(16.dp))
+                    }
+                  }
+                }
               }
             }
           }
@@ -621,6 +718,18 @@ fun PedidoDetalleScreen(
     )
   }
 
+  if (showAddAbonoDialog) {
+    AddAbonoDialog(
+      pedido = pedido,
+      defaultBcvRate = currentBcvRateBs,
+      onDismiss = { showAddAbonoDialog = false },
+      onSave = { monto, moneda, tasa, metodo, ref, notas, uri ->
+        showAddAbonoDialog = false
+        onAddAbono(monto, moneda, tasa, metodo, ref, notas, uri)
+      },
+    )
+  }
+
   if (showDeleteConfirm) {
     AlertDialog(
       onDismissRequest = { showDeleteConfirm = false },
@@ -719,6 +828,107 @@ private fun PartialPaymentDialog(
       ) {
         Text("Guardar")
       }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancelar") }
+    },
+  )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddAbonoDialog(
+  pedido: Pedido,
+  defaultBcvRate: Double,
+  onDismiss: () -> Unit,
+  onSave: (Double, MonedaCatalogo, Double?, String, String, String, Uri?) -> Unit,
+) {
+  var montoText by remember { mutableStateOf("") }
+  var moneda by remember { mutableStateOf(pedido.moneda) }
+  var tasaText by remember { mutableStateOf(if (defaultBcvRate > 0.0) PriceParser.formatQuantity(defaultBcvRate) else "") }
+  var metodo by remember { mutableStateOf("Pago móvil") }
+  var referencia by remember { mutableStateOf("") }
+  var notas by remember { mutableStateOf("") }
+  var receiptUri by remember { mutableStateOf<Uri?>(null) }
+
+  val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    if (uri != null) receiptUri = uri
+  }
+
+  val metodos = listOf("Pago móvil", "Transferencia", "Zelle", "Efectivo")
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Registrar abono") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = "Saldo pendiente: ${PriceParser.formatCurrency(pedido.saldoPendiente, pedido.simboloMoneda)}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          MonedaCatalogo.entries.forEach { m ->
+            FilterChip(
+              selected = moneda == m,
+              onClick = { moneda = m },
+              label = { Text(m.etiqueta) },
+            )
+          }
+        }
+        OutlinedTextField(
+          value = montoText,
+          onValueChange = { montoText = it },
+          label = { Text("Monto (${moneda.simbolo})") },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          modifier = Modifier.fillMaxWidth(),
+        )
+        if (moneda != pedido.moneda) {
+          OutlinedTextField(
+            value = tasaText,
+            onValueChange = { tasaText = it },
+            label = { Text("Tasa BCV (Bs./USD)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          metodos.forEach { m ->
+            FilterChip(
+              selected = metodo == m,
+              onClick = { metodo = m },
+              label = { Text(m) },
+            )
+          }
+        }
+        OutlinedTextField(
+          value = referencia,
+          onValueChange = { referencia = it },
+          label = { Text("N.° referencia (opcional)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedButton(
+          onClick = { picker.launch("image/*") },
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(if (receiptUri != null) "Comprobante adjunto ✓" else "Adjuntar foto de comprobante")
+        }
+      }
+    },
+    confirmButton = {
+      val parsedMonto = PriceParser.parseDecimalInput(montoText) ?: 0.0
+      Button(
+        onClick = {
+          val parsedRate = PriceParser.parseDecimalInput(tasaText)?.takeIf { it > 0.0 }
+          onSave(parsedMonto, moneda, parsedRate, metodo, referencia, notas, receiptUri)
+        },
+        enabled = parsedMonto > 0.0,
+      ) { Text("Guardar abono") }
     },
     dismissButton = {
       TextButton(onClick = onDismiss) { Text("Cancelar") }
