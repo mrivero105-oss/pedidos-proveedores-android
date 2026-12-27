@@ -323,6 +323,7 @@ def fetch_raw_from_local_postgres() -> tuple[dict[str, list[dict[str, Any]]] | N
         input=PG_READONLY_QUERY,
         text=True,
         encoding="utf-8",
+        errors="replace",
         capture_output=True,
         env=env,
         timeout=30,
