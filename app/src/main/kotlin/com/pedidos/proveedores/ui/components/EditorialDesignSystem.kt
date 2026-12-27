@@ -1,10 +1,5 @@
 package com.pedidos.proveedores.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,11 +26,12 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ShoppingCartCheckout
 import androidx.compose.material.icons.rounded.Store
-import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -51,167 +47,119 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pedidos.proveedores.data.local.AppThemeMode
-import com.pedidos.proveedores.ui.theme.DockBorderDark
-import com.pedidos.proveedores.ui.theme.DockBorderLight
-import com.pedidos.proveedores.ui.theme.DockSurfaceDark
-import com.pedidos.proveedores.ui.theme.DockSurfaceLight
 import com.pedidos.proveedores.ui.theme.HealthyStockGreen
-import com.pedidos.proveedores.ui.theme.IndigoCore
 import com.pedidos.proveedores.ui.theme.LowStockAmber
 import com.pedidos.proveedores.ui.theme.ZeroStockRed
 
 /**
- * Dock flotante en cápsula de Isaac Orders v2.0:
- * 4 pestañas principales (Inicio, Compras, Pedir, Pedidos) + botón circular índigo
- * de acción rápida (acceso directo a Alertas de Reposición cuando hay faltantes o a Nuevo Pedido).
+ * Barra inferior fija y plana Industrial Pro (sin cápsula flotante ni glow):
+ * 5 destinos claros: Resumen · Pedir · Pedidos · Compras · Ajustes.
  */
 @Composable
-fun FloatingCapsuleDock(
+fun IndustrialBottomNavBar(
   selectedTab: Int,
   orderBadgeCount: Int,
   criticalAlertsCount: Int,
   overduePaymentsCount: Int,
+  settingsAttention: Boolean,
   onSelectTab: (Int) -> Unit,
-  onQuickAction: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-  val dockBg = if (isDark) DockSurfaceDark else DockSurfaceLight
-  val dockBorder = if (isDark) DockBorderDark else DockBorderLight
-
-  Row(
+  Column(
     modifier = modifier
       .fillMaxWidth()
-      .navigationBarsPadding()
-      .padding(horizontal = 14.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
+      .background(MaterialTheme.colorScheme.surface)
+      .navigationBarsPadding(),
   ) {
-    Surface(
-      shape = CircleShape,
-      color = dockBg,
-      border = BorderStroke(1.dp, dockBorder),
-      shadowElevation = if (isDark) 12.dp else 10.dp,
-      modifier = Modifier.weight(1f),
+    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(60.dp)
+        .padding(horizontal = 4.dp),
+      horizontalArrangement = Arrangement.SpaceEvenly,
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        DockPillItem(
-          selected = selectedTab == 0,
-          icon = Icons.Rounded.Storefront,
-          label = "Inicio",
-          onClick = { onSelectTab(0) },
-        )
-        DockPillItem(
-          selected = selectedTab == 1,
-          icon = Icons.AutoMirrored.Rounded.CompareArrows,
-          label = "Compras",
-          onClick = { onSelectTab(1) },
-        )
-        DockPillItem(
-          selected = selectedTab == 2,
-          icon = Icons.Rounded.ShoppingCartCheckout,
-          label = "Pedir",
-          badgeCount = orderBadgeCount,
-          onClick = { onSelectTab(2) },
-        )
-        DockPillItem(
-          selected = selectedTab == 3,
-          icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-          label = "Pedidos",
-          showAlertDot = overduePaymentsCount > 0,
-          onClick = { onSelectTab(3) },
-        )
-      }
-    }
-
-    // Botón circular flotante de acción rápida acoplado al dock
-    val showAlertsQuickAction = criticalAlertsCount > 0 && selectedTab == 0
-    Box {
-      Surface(
-        onClick = onQuickAction,
-        shape = CircleShape,
-        color = IndigoCore,
-        contentColor = Color.White,
-        shadowElevation = 10.dp,
-        modifier = Modifier
-          .size(54.dp)
-          .shadow(
-            elevation = if (isDark) 12.dp else 8.dp,
-            shape = CircleShape,
-            ambientColor = IndigoCore,
-            spotColor = IndigoCore,
-          ),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(
-            imageVector = if (showAlertsQuickAction) {
-              Icons.Rounded.NotificationsActive
-            } else {
-              Icons.Rounded.ShoppingCartCheckout
-            },
-            contentDescription = if (showAlertsQuickAction) "Ver alertas de stock" else "Armar pedido",
-            modifier = Modifier.size(22.dp),
-          )
-        }
-      }
-      if (showAlertsQuickAction) {
-        Surface(
-          shape = CircleShape,
-          color = ZeroStockRed,
-          border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.background),
-          modifier = Modifier
-            .align(Alignment.TopEnd),
-        ) {
-          Text(
-            text = if (criticalAlertsCount > 99) "99+" else criticalAlertsCount.toString(),
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-          )
-        }
-      }
+      NavTabItem(
+        selected = selectedTab == 0,
+        icon = Icons.Rounded.Dashboard,
+        label = "Resumen",
+        dotColor = if (criticalAlertsCount > 0) ZeroStockRed else null,
+        onClick = { onSelectTab(0) },
+        modifier = Modifier.weight(1f),
+      )
+      NavTabItem(
+        selected = selectedTab == 1,
+        icon = Icons.Rounded.ShoppingCartCheckout,
+        label = "Pedir",
+        badgeCount = orderBadgeCount,
+        onClick = { onSelectTab(1) },
+        modifier = Modifier.weight(1f),
+      )
+      NavTabItem(
+        selected = selectedTab == 2,
+        icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+        label = "Pedidos",
+        dotColor = if (overduePaymentsCount > 0) ZeroStockRed else null,
+        onClick = { onSelectTab(2) },
+        modifier = Modifier.weight(1f),
+      )
+      NavTabItem(
+        selected = selectedTab == 3,
+        icon = Icons.AutoMirrored.Rounded.CompareArrows,
+        label = "Compras",
+        onClick = { onSelectTab(3) },
+        modifier = Modifier.weight(1f),
+      )
+      NavTabItem(
+        selected = selectedTab == 4,
+        icon = Icons.Rounded.Settings,
+        label = "Ajustes",
+        dotColor = if (settingsAttention) LowStockAmber else null,
+        onClick = { onSelectTab(4) },
+        modifier = Modifier.weight(1f),
+      )
     }
   }
 }
 
 @Composable
-private fun DockPillItem(
+private fun NavTabItem(
   selected: Boolean,
   icon: ImageVector,
   label: String,
   badgeCount: Int = 0,
-  showAlertDot: Boolean = false,
+  dotColor: Color? = null,
   onClick: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-  val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-  val fg = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+  val fg = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+  val indicatorColor = MaterialTheme.colorScheme.primary
 
   Box(
-    modifier = Modifier
-      .clip(CircleShape)
-      .background(bg)
-      .clickable(onClick = onClick)
-      .padding(horizontal = if (selected) 13.dp else 11.dp, vertical = 9.dp),
+    modifier = modifier
+      .height(60.dp)
+      .clickable(onClick = onClick),
     contentAlignment = Alignment.Center,
   ) {
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(5.dp),
+    if (selected) {
+      Box(
+        modifier = Modifier
+          .align(Alignment.TopCenter)
+          .width(28.dp)
+          .height(2.dp)
+          .background(indicatorColor),
+      )
+    }
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
       Box {
         Icon(
@@ -223,47 +171,92 @@ private fun DockPillItem(
         if (badgeCount > 0) {
           Surface(
             shape = CircleShape,
-            color = IndigoCore,
+            color = MaterialTheme.colorScheme.secondary,
             modifier = Modifier.align(Alignment.TopEnd),
           ) {
             Text(
               text = if (badgeCount > 9) "9+" else badgeCount.toString(),
               style = MaterialTheme.typography.labelSmall,
-              color = Color.White,
-              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSecondary,
+              fontWeight = FontWeight.SemiBold,
               modifier = Modifier.padding(horizontal = 4.dp),
             )
           }
-        } else if (showAlertDot) {
+        } else if (dotColor != null) {
           Box(
             modifier = Modifier
               .align(Alignment.TopEnd)
-              .size(7.dp)
+              .size(6.dp)
               .clip(CircleShape)
-              .background(ZeroStockRed),
+              .background(dotColor),
           )
         }
       }
-      AnimatedVisibility(
-        visible = selected,
-        enter = fadeIn() + expandHorizontally(),
-        exit = fadeOut() + shrinkHorizontally(),
-      ) {
-        Text(
-          text = label,
-          style = MaterialTheme.typography.labelMedium,
-          fontWeight = FontWeight.Bold,
-          color = fg,
-          maxLines = 1,
-          softWrap = false,
-        )
-      }
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        color = fg,
+        maxLines = 1,
+        softWrap = false,
+      )
     }
   }
 }
 
 /**
- * Encabezado de sección editorial limpio en versalitas/mayúsculas suaves + acción opcional.
+ * Superficie continua con borde fino de 1dp para listas tipo registro/ledger (cero sopa de tarjetas).
+ */
+@Composable
+fun IndustrialSurfaceGroup(
+  modifier: Modifier = Modifier,
+  borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, borderColor),
+    modifier = modifier.fillMaxWidth(),
+  ) {
+    Column(content = content)
+  }
+}
+
+/**
+ * Indicador de estado discreto: punto de 6dp + texto limpio (sin bloques saturados).
+ */
+@Composable
+fun StatusDotLabel(
+  text: String,
+  dotColor: Color,
+  textColor: Color = MaterialTheme.colorScheme.onSurface,
+  modifier: Modifier = Modifier,
+) {
+  Row(
+    modifier = modifier,
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
+    Box(
+      modifier = Modifier
+        .size(6.dp)
+        .clip(CircleShape)
+        .background(dotColor),
+    )
+    Text(
+      text = text,
+      style = MaterialTheme.typography.labelSmall,
+      fontWeight = FontWeight.Medium,
+      color = textColor,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+  }
+}
+
+/**
+ * Encabezado de sección sobrio Industrial Pro.
  */
 @Composable
 fun EditorialSectionHeader(
@@ -283,7 +276,7 @@ fun EditorialSectionHeader(
       text = title.uppercase(),
       style = MaterialTheme.typography.labelSmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
-      fontWeight = FontWeight.Bold,
+      fontWeight = FontWeight.SemiBold,
     )
     if (!trailingText.isNullOrBlank()) {
       if (onTrailingClick != null) {
@@ -291,11 +284,11 @@ fun EditorialSectionHeader(
           text = trailingText,
           style = MaterialTheme.typography.labelMedium,
           color = MaterialTheme.colorScheme.primary,
-          fontWeight = FontWeight.SemiBold,
+          fontWeight = FontWeight.Medium,
           modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onTrailingClick)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         )
       } else {
         Text(
@@ -309,22 +302,23 @@ fun EditorialSectionHeader(
 }
 
 /**
- * Píldora de estado editorial translúcida.
+ * Etiqueta compacta neutra/tenue (compatibilidad con llamadas existentes).
  */
 @Composable
 fun EditorialPill(
   text: String,
   tint: Color,
   modifier: Modifier = Modifier,
-  leadingDot: Boolean = false,
+  leadingDot: Boolean = true,
 ) {
   Surface(
-    shape = CircleShape,
-    color = tint.copy(alpha = 0.14f),
+    shape = RoundedCornerShape(6.dp),
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     modifier = modifier,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+      modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -339,8 +333,8 @@ fun EditorialPill(
       Text(
         text = text,
         style = MaterialTheme.typography.labelSmall,
-        color = tint,
-        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface,
+        fontWeight = FontWeight.Medium,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
@@ -349,7 +343,7 @@ fun EditorialPill(
 }
 
 /**
- * Superficie editorial redondeada con borde capilar limpio.
+ * Tarjeta plana Industrial Pro (12dp, borde 1dp, sin sombra ni brillo).
  */
 @Composable
 fun EditorialCard(
@@ -359,7 +353,7 @@ fun EditorialCard(
   onClick: (() -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  val shape = RoundedCornerShape(22.dp)
+  val shape = RoundedCornerShape(12.dp)
   if (onClick != null) {
     Surface(
       onClick = onClick,
@@ -369,8 +363,8 @@ fun EditorialCard(
       modifier = modifier.fillMaxWidth(),
     ) {
       Column(
-        modifier = Modifier.padding(15.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
       )
     }
@@ -382,17 +376,14 @@ fun EditorialCard(
       modifier = modifier.fillMaxWidth(),
     ) {
       Column(
-        modifier = Modifier.padding(15.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
       )
     }
   }
 }
 
-/**
- * Sheet unificado de Herramientas & Ajustes (reemplaza la barra superior saturada de iconos).
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ToolsBottomSheet(
@@ -417,140 +408,96 @@ fun ToolsBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = sheetState,
     containerColor = MaterialTheme.colorScheme.surface,
-    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
   ) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
         .navigationBarsPadding()
-        .padding(horizontal = 18.dp)
-        .padding(bottom = 22.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
+        .padding(horizontal = 16.dp)
+        .padding(bottom = 20.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Text(
-        text = "Herramientas y Ajustes",
+        text = "Herramientas",
         style = MaterialTheme.typography.titleLarge,
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.SemiBold,
       )
-      Text(
-        text = "Configura Isaac POS, IA Gemini, perfil de negocio, respaldos y actualizaciones",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-      Spacer(Modifier.height(6.dp))
-
-      ToolSheetRow(
-        icon = Icons.Rounded.CloudSync,
-        iconTint = if (isaacPosHasError) ZeroStockRed else MaterialTheme.colorScheme.primary,
-        title = "Conexión Isaac POS (Supabase)",
-        subtitle = isaacPosStatusText,
-        badgeText = if (isaacPosHasError) "Revisar" else null,
-        badgeColor = ZeroStockRed,
-        onClick = { onDismiss(); onOpenIsaacPos() },
-      )
-      ToolSheetRow(
-        icon = Icons.Rounded.AutoAwesome,
-        iconTint = if (aiConfigured) HealthyStockGreen else LowStockAmber,
-        title = "IA Gemini Vision (Catálogos y Logos)",
-        subtitle = if (aiConfigured) "API Key configurada y lista" else "Sin configurar — añade tu clave gratuita",
-        badgeText = if (aiConfigured) "Activa" else "Pendiente",
-        badgeColor = if (aiConfigured) HealthyStockGreen else LowStockAmber,
-        onClick = { onDismiss(); onOpenAiSettings() },
-      )
-      ToolSheetRow(
-        icon = Icons.Rounded.Store,
-        iconTint = MaterialTheme.colorScheme.primary,
-        title = "Datos de mi negocio (Orden de Compra PDF)",
-        subtitle = "Razón social, RIF, dirección y teléfono de entrega",
-        onClick = { onDismiss(); onOpenBusinessProfile() },
-      )
-      ToolSheetRow(
-        icon = Icons.Rounded.Backup,
-        iconTint = MaterialTheme.colorScheme.secondary,
-        title = "Respaldo y Restauración (.zip)",
-        subtitle = "Exporta o restaura SQLite, catálogos, fotos y ajustes",
-        onClick = { onDismiss(); onOpenBackup() },
-      )
-      ToolSheetRow(
-        icon = Icons.Rounded.SystemUpdate,
-        iconTint = if (otaAvailableTag != null) HealthyStockGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-        title = "Actualizaciones OTA (GitHub)",
-        subtitle = if (otaAvailableTag != null) "Nueva versión $otaAvailableTag disponible" else "Comprobar actualizaciones de Isaac Orders",
-        badgeText = otaAvailableTag,
-        badgeColor = HealthyStockGreen,
-        onClick = { onDismiss(); onOpenOta() },
-      )
-
-      HorizontalDivider(
-        modifier = Modifier.padding(vertical = 4.dp),
-        color = MaterialTheme.colorScheme.outlineVariant,
-      )
-
-      val themeIcon = when (themeMode) {
-        AppThemeMode.DARK -> Icons.Rounded.DarkMode
-        AppThemeMode.LIGHT -> Icons.Rounded.LightMode
-        AppThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto
-      }
-      val themeSubtitle = when (themeMode) {
-        AppThemeMode.DARK -> "Oscuro OLED (#000000) activo · Toca para cambiar"
-        AppThemeMode.LIGHT -> "Claro Marfil Editorial activo · Toca para cambiar"
-        AppThemeMode.SYSTEM -> "Automático según Android · Toca para cambiar"
-      }
-      ToolSheetRow(
-        icon = themeIcon,
-        iconTint = MaterialTheme.colorScheme.primary,
-        title = "Apariencia (${themeMode.etiqueta})",
-        subtitle = themeSubtitle,
-        onClick = onCycleTheme,
-      )
-
-      Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
+      IndustrialSurfaceGroup {
+        ToolSheetRow(
+          icon = Icons.Rounded.CloudSync,
+          title = "Conexión Isaac POS",
+          subtitle = isaacPosStatusText,
+          dotColor = if (isaacPosHasError) ZeroStockRed else HealthyStockGreen,
+          onClick = { onDismiss(); onOpenIsaacPos() },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        ToolSheetRow(
+          icon = Icons.Rounded.AutoAwesome,
+          title = "IA Gemini Vision",
+          subtitle = if (aiConfigured) "Configurada" else "Sin configurar",
+          dotColor = if (aiConfigured) HealthyStockGreen else LowStockAmber,
+          onClick = { onDismiss(); onOpenAiSettings() },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        ToolSheetRow(
+          icon = Icons.Rounded.Store,
+          title = "Datos del negocio",
+          subtitle = "Encabezado de OC PDF y WhatsApp",
+          onClick = { onDismiss(); onOpenBusinessProfile() },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        ToolSheetRow(
+          icon = Icons.Rounded.Backup,
+          title = "Respaldo y restauración",
+          subtitle = "Exportar o restaurar archivo .zip",
+          onClick = { onDismiss(); onOpenBackup() },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        ToolSheetRow(
+          icon = Icons.Rounded.SystemUpdate,
+          title = "Actualizaciones OTA",
+          subtitle = otaAvailableTag?.let { "Disponible $it" } ?: "Comprobar versión",
+          dotColor = if (otaAvailableTag != null) HealthyStockGreen else null,
+          onClick = { onDismiss(); onOpenOta() },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        val themeIcon = when (themeMode) {
+          AppThemeMode.DARK -> Icons.Rounded.DarkMode
+          AppThemeMode.LIGHT -> Icons.Rounded.LightMode
+          AppThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto
+        }
+        ToolSheetRow(
+          icon = themeIcon,
+          title = "Apariencia",
+          subtitle = themeMode.etiqueta,
+          onClick = onCycleTheme,
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 13.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-            modifier = Modifier.size(38.dp),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = Icons.Rounded.NotificationsActive,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
+          Icon(
+            imageVector = Icons.Rounded.NotificationsActive,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(19.dp),
+          )
           Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = "Recordatorios diarios (8:00 AM)",
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-              text = "Días de pedido, vencimientos y agotados",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text("Recordatorios diarios", style = MaterialTheme.typography.titleSmall)
+            Text("8:00 AM · días de pedido y pagos", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
           if (remindersEnabled) {
             TextButton(onClick = onSendTestReminder) { Text("Probar") }
           }
-          Switch(
-            checked = remindersEnabled,
-            onCheckedChange = onToggleReminders,
-          )
+          Switch(checked = remindersEnabled, onCheckedChange = onToggleReminders)
         }
       }
+      Spacer(Modifier.height(4.dp))
     }
   }
 }
@@ -558,66 +505,42 @@ fun ToolsBottomSheet(
 @Composable
 private fun ToolSheetRow(
   icon: ImageVector,
-  iconTint: Color,
   title: String,
   subtitle: String,
-  badgeText: String? = null,
-  badgeColor: Color = IndigoCore,
+  dotColor: Color? = null,
   onClick: () -> Unit,
 ) {
-  Surface(
-    onClick = onClick,
-    shape = RoundedCornerShape(16.dp),
-    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-    modifier = Modifier.fillMaxWidth(),
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable(onClick = onClick)
+      .padding(horizontal = 14.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 13.dp, vertical = 11.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = iconTint.copy(alpha = 0.14f),
-        modifier = Modifier.size(38.dp),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = iconTint,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-      }
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = title,
-          style = MaterialTheme.typography.titleSmall,
-          fontWeight = FontWeight.SemiBold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = subtitle,
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-      if (!badgeText.isNullOrBlank()) {
-        EditorialPill(text = badgeText, tint = badgeColor)
-      } else {
-        Icon(
-          imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-          contentDescription = null,
-          tint = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.size(18.dp),
-        )
-      }
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.size(19.dp),
+    )
+    Column(modifier = Modifier.weight(1f)) {
+      Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+    if (dotColor != null) {
+      Box(
+        modifier = Modifier
+          .size(6.dp)
+          .clip(CircleShape)
+          .background(dotColor),
+      )
+    }
+    Icon(
+      imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.size(18.dp),
+    )
   }
 }

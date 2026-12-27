@@ -73,12 +73,13 @@ private val LightColorScheme = lightColorScheme(
   outlineVariant = OutlineVariantLight,
 )
 
-val EditorialShapes = Shapes(
-  extraSmall = RoundedCornerShape(10.dp),
-  small = RoundedCornerShape(14.dp),
-  medium = RoundedCornerShape(20.dp),
-  large = RoundedCornerShape(24.dp),
-  extraLarge = RoundedCornerShape(28.dp),
+// Geometría industrial contenida (8–16dp, sin burbujas infladas de 24–28dp)
+val IndustrialShapes = Shapes(
+  extraSmall = RoundedCornerShape(6.dp),
+  small = RoundedCornerShape(8.dp),
+  medium = RoundedCornerShape(10.dp),
+  large = RoundedCornerShape(12.dp),
+  extraLarge = RoundedCornerShape(16.dp),
 )
 
 @Composable
@@ -91,7 +92,7 @@ fun PedidosProveedoresTheme(
   MaterialTheme(
     colorScheme = colorScheme,
     typography = Typography,
-    shapes = EditorialShapes,
+    shapes = IndustrialShapes,
     content = content,
   )
 }

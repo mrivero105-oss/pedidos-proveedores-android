@@ -74,6 +74,7 @@ import com.pedidos.proveedores.domain.model.PedidoEstado
 import com.pedidos.proveedores.domain.model.PedidoPago
 import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.theme.HealthyStockGreen
+import com.pedidos.proveedores.ui.theme.JetBrainsMonoFamily
 import com.pedidos.proveedores.ui.theme.LowStockAmber
 import com.pedidos.proveedores.ui.theme.WhatsAppGreen
 import com.pedidos.proveedores.ui.theme.ZeroStockRed
@@ -130,7 +131,13 @@ fun PedidoDetalleScreen(
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
           containerColor = MaterialTheme.colorScheme.background,
         ),
-        title = { Text(ocTitle, fontWeight = FontWeight.Bold) },
+        title = {
+          Text(
+            ocTitle,
+            style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
+            fontWeight = FontWeight.SemiBold,
+          )
+        },
         navigationIcon = {
           IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Volver")
@@ -176,7 +183,7 @@ fun PedidoDetalleScreen(
     ) {
       item {
         Card(
-          shape = RoundedCornerShape(22.dp),
+          shape = RoundedCornerShape(12.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
           modifier = Modifier.fillMaxWidth(),

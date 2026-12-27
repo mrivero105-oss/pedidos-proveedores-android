@@ -95,7 +95,7 @@ fun BarcodeScannerDialog(
     properties = DialogProperties(usePlatformDefaultWidth = false),
   ) {
     Surface(
-      shape = RoundedCornerShape(24.dp),
+      shape = RoundedCornerShape(14.dp),
       color = MaterialTheme.colorScheme.surface,
       border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
       modifier = Modifier

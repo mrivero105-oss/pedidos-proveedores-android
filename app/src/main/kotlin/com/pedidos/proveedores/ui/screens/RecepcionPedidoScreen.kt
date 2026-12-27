@@ -261,8 +261,8 @@ fun RecepcionPedidoScreen(
     },
     bottomBar = {
       Surface(
-        tonalElevation = 4.dp,
-        shadowElevation = 8.dp,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
       ) {
         Column(

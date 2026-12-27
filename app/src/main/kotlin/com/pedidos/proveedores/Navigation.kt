@@ -55,11 +55,12 @@ import com.pedidos.proveedores.ui.components.AiSettingsDialog
 import com.pedidos.proveedores.ui.components.BackupRestoreDialog
 import com.pedidos.proveedores.ui.components.BarcodeScannerDialog
 import com.pedidos.proveedores.ui.components.BusinessProfileDialog
-import com.pedidos.proveedores.ui.components.FloatingCapsuleDock
+import com.pedidos.proveedores.ui.components.IndustrialBottomNavBar
 import com.pedidos.proveedores.ui.components.OtaUpdateDialog
 import com.pedidos.proveedores.ui.components.SharedProviderPickerDialog
 import com.pedidos.proveedores.ui.components.VoiceOrderDialog
 import com.pedidos.proveedores.ui.components.WhatsAppPreviewDialog
+import com.pedidos.proveedores.ui.screens.AjustesScreen
 import com.pedidos.proveedores.ui.screens.AlertasStockScreen
 import com.pedidos.proveedores.ui.screens.ConciliarCatalogoScreen
 import com.pedidos.proveedores.ui.screens.HistorialPedidosScreen
@@ -75,10 +76,11 @@ import com.pedidos.proveedores.ui.screens.VisorImagenScreen
 import com.pedidos.proveedores.ui.screens.VisorPdfScreen
 import com.pedidos.proveedores.ui.screens.VisorTextoScreen
 
-private const val TAB_PROVEEDORES = 0
-private const val TAB_PRECIOS = 1
-private const val TAB_NUEVO_PEDIDO = 2
-private const val TAB_HISTORIAL = 3
+private const val TAB_RESUMEN = 0
+private const val TAB_PEDIR = 1
+private const val TAB_PEDIDOS = 2
+private const val TAB_COMPRAS = 3
+private const val TAB_AJUSTES = 4
 
 @Composable
 fun MainNavigation(
@@ -90,7 +92,7 @@ fun MainNavigation(
 ) {
   val context = LocalContext.current
   val backStack = rememberNavBackStack(HomeRoute)
-  var selectedTab by rememberSaveable { mutableIntStateOf(TAB_PROVEEDORES) }
+  var selectedTab by rememberSaveable { mutableIntStateOf(TAB_RESUMEN) }
 
   val proveedores by viewModel.proveedoresResumen.collectAsStateWithLifecycle()
   val productos by viewModel.productos.collectAsStateWithLifecycle()
@@ -179,175 +181,207 @@ fun MainNavigation(
         },
         entryProvider = entryProvider {
           entry<HomeRoute> {
+            val totalOutOfStock = remember(proveedores) { proveedores.sumOf { it.productosAgotados } }
             val totalCriticalAlerts = remember(proveedores) {
               proveedores.sumOf { it.productosAgotados + it.productosPorAgotarse }
             }
             val overdueCount = remember(proveedores) {
               proveedores.count { it.tienePagosVencidos }
             }
-            val tabContentModifier = Modifier
-              .fillMaxSize()
-              .padding(bottom = 86.dp)
+            val hasPosError = isaacPosState is IsaacPosSyncUiState.Error ||
+              (syncHeartbeat?.status?.equals("error", ignoreCase = true) == true)
+            val settingsNeedsAttention = hasPosError || otaAvailableTag != null || !aiSettings.isConfigured
 
-            Box(modifier = Modifier.fillMaxSize()) {
-              when (selectedTab) {
-                TAB_PROVEEDORES -> ProveedoresScreen(
-                  proveedores = proveedores,
-                  aiConfigured = aiSettings.isConfigured,
-                  isaacPosSyncedCount = isaacPosProductos.size,
-                  isaacPosLastSyncMillis = isaacPosSettings.lastSyncMillis,
-                  isaacPosSyncError = (isaacPosState as? IsaacPosSyncUiState.Error)?.message,
-                  otaAvailableTag = otaAvailableTag,
-                  themeMode = themeMode,
-                  remindersEnabled = reminderSettings.enabled,
-                  onToggleReminders = { enabled ->
-                    viewModel.setRemindersEnabled(context, enabled, reminderSettings.hourOfDay, reminderSettings.minute)
-                  },
-                  onSendTestReminder = { viewModel.sendTestReminder(context) },
-                  onOpenBarcodeScanner = { showBarcodeScanner = true },
-                  onCycleTheme = onCycleTheme,
-                  onOpenAiSettings = {
-                    viewModel.resetAiTestFeedback()
-                    showAiSettingsDialog = true
-                  },
-                  onOpenBusinessProfile = { showBusinessProfileDialog = true },
-                  onOpenOtaDialog = { showOtaDialog = true },
-                  onOpenBackupDialog = {
-                    viewModel.resetBackupFeedback()
-                    showBackupDialog = true
-                  },
-                  onOpenIsaacPos = { backStack.add(IsaacPosSyncRoute) },
-                  onOpenStockAlerts = { onlyOut -> backStack.add(AlertasStockRoute(onlyOutOfStock = onlyOut)) },
-                  onOpenPendingPayments = {
-                    openPendingPaymentsTrigger++
-                    selectedTab = TAB_HISTORIAL
-                  },
-                  onSearchProductsFts = { q -> viewModel.searchProductsFts(query = q, proveedorId = null, limit = 20) },
-                  onSaveProveedor = { prov ->
-                    viewModel.saveProveedor(prov) { newId ->
-                      if (prov.id == 0L) {
-                        backStack.add(ProveedorDetalleRoute(newId))
-                      }
-                    }
-                  },
-                  onOpenProveedor = { id -> backStack.add(ProveedorDetalleRoute(id)) },
-                  onStartOrder = { id ->
-                    viewModel.startOrderForProveedor(id)
-                    selectedTab = TAB_NUEVO_PEDIDO
-                  },
-                  onPrefillProviderAlerts = { id ->
-                    viewModel.prefillStockAlertsForProveedor(proveedorId = id, onlyOutOfStock = false)
-                    selectedTab = TAB_NUEVO_PEDIDO
-                  },
-                  modifier = Modifier.fillMaxSize(),
-                )
-
-                TAB_PRECIOS -> PreciosInteligenciaScreen(
-                  summary = pricingSummary,
-                  pricingSettings = pricingSettings,
-                  lowStockThreshold = isaacPosSettings.lowStockThreshold,
-                  bcvRefreshing = bcvRefreshing,
-                  onFetchBcvRate = { viewModel.fetchOfficialBcvRate(silent = false) },
-                  onSavePricingSettings = { rate, src, iva, minSave ->
-                    viewModel.savePricingSettings(rate, src, iva, minSave)
-                  },
-                  onUpdateMinSavingsPercent = { viewModel.updateMinOptimalSavingsPercent(it) },
-                  onUpdateProductPackTax = { prodId, units, gravado ->
-                    viewModel.updateProductoPricingOverrides(prodId, units, gravado)
-                  },
-                  onCreateOptimalDrafts = { plan ->
-                    viewModel.createDraftOrdersFromOptimalPlan(plan) { created ->
-                      if (created > 0) {
-                        selectedTab = TAB_HISTORIAL
-                      }
-                    }
-                  },
-                  onExportCostVariations = { isXlsx ->
-                    val fmt = if (isXlsx) OrderTabularExporter.ExportFormat.XLSX else OrderTabularExporter.ExportFormat.CSV
-                    viewModel.exportCostVariationsTabular(context, fmt)
-                  },
-                  modifier = Modifier.fillMaxSize(),
-                )
-
-                TAB_NUEVO_PEDIDO -> {
-                  val previewPedido = remember(orderDraft, proveedores, productos) {
-                    viewModel.buildCurrentPedido(PedidoEstado.BORRADOR)
-                  }
-                  NuevoPedidoScreen(
+            Column(modifier = Modifier.fillMaxSize()) {
+              Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (selectedTab) {
+                  TAB_RESUMEN -> ProveedoresScreen(
                     proveedores = proveedores,
-                    allProductos = productos,
-                    allCatalogos = catalogos,
-                    draft = orderDraft,
-                    currentPedidoPreview = previewPedido,
-                    lowStockThreshold = isaacPosSettings.lowStockThreshold,
-                    posMinStockById = posMinStockById,
-                    draftCountsByProveedor = draftCountsByProveedor,
-                    onSelectProveedor = { viewModel.startOrderForProveedor(it) },
+                    aiConfigured = aiSettings.isConfigured,
+                    isaacPosSyncedCount = isaacPosProductos.size,
+                    isaacPosLastSyncMillis = isaacPosSettings.lastSyncMillis,
+                    isaacPosSyncError = (isaacPosState as? IsaacPosSyncUiState.Error)?.message,
+                    otaAvailableTag = otaAvailableTag,
+                    themeMode = themeMode,
+                    remindersEnabled = reminderSettings.enabled,
+                    onToggleReminders = { enabled ->
+                      viewModel.setRemindersEnabled(context, enabled, reminderSettings.hourOfDay, reminderSettings.minute)
+                    },
+                    onSendTestReminder = { viewModel.sendTestReminder(context) },
                     onOpenBarcodeScanner = { showBarcodeScanner = true },
-                    onOpenVoiceOrder = { showVoiceOrderDialog = true },
-                    onIncrementProduct = { viewModel.incrementProduct(it) },
-                    onDecrementProduct = { viewModel.decrementProduct(it) },
-                    onSelectProductFraction = { prod, fraction ->
-                      viewModel.setProductFraction(prod, fraction)
+                    onCycleTheme = onCycleTheme,
+                    onOpenAiSettings = {
+                      viewModel.resetAiTestFeedback()
+                      showAiSettingsDialog = true
                     },
-                    onSetProductQuantityAndPrice = { prod, qty, price, customUnit, saveToCatalog ->
-                      viewModel.setProductQuantityAndPrice(prod, qty, price, customUnit, saveToCatalog)
+                    onOpenBusinessProfile = { showBusinessProfileDialog = true },
+                    onOpenOtaDialog = { showOtaDialog = true },
+                    onOpenBackupDialog = {
+                      viewModel.resetBackupFeedback()
+                      showBackupDialog = true
                     },
-                    onAddManualItem = { n, c, u, p -> viewModel.addManualItem(n, c, u, p) },
-                    onRemoveManualItem = { viewModel.removeManualItem(it) },
-                    onNotesChange = { viewModel.setOrderNotes(it) },
-                    onClearDraft = { viewModel.clearOrderDraft() },
-                    onOpenProveedorCatalog = { id -> backStack.add(ProveedorDetalleRoute(id)) },
-                    onOpenPdf = { ruta, titulo -> backStack.add(VisorPdfRoute(ruta, titulo)) },
-                    onSaveDraft = {
-                      viewModel.saveCurrentOrder(PedidoEstado.BORRADOR) {
-                        selectedTab = TAB_HISTORIAL
+                    onOpenIsaacPos = { backStack.add(IsaacPosSyncRoute) },
+                    onOpenStockAlerts = { onlyOut -> backStack.add(AlertasStockRoute(onlyOutOfStock = onlyOut)) },
+                    onOpenPendingPayments = {
+                      openPendingPaymentsTrigger++
+                      selectedTab = TAB_PEDIDOS
+                    },
+                    onSearchProductsFts = { q -> viewModel.searchProductsFts(query = q, proveedorId = null, limit = 20) },
+                    onSaveProveedor = { prov ->
+                      viewModel.saveProveedor(prov) { newId ->
+                        if (prov.id == 0L) {
+                          backStack.add(ProveedorDetalleRoute(newId))
+                        }
                       }
                     },
-                    onOpenWhatsAppPreview = {
-                      val pedido = viewModel.buildCurrentPedido(PedidoEstado.ENVIADO)
-                      if (pedido != null) {
-                        whatsAppDialogPedido = pedido to true
-                      } else {
-                        viewModel.showMessage("Agrega al menos un producto al pedido")
-                      }
+                    onOpenProveedor = { id -> backStack.add(ProveedorDetalleRoute(id)) },
+                    onStartOrder = { id ->
+                      viewModel.startOrderForProveedor(id)
+                      selectedTab = TAB_PEDIR
                     },
-                    onGoToProveedores = { selectedTab = TAB_PROVEEDORES },
-                    onPrefillLowStock = { viewModel.prefillLowStockForCurrentProveedor(onlyOutOfStock = false) },
-                    onPrefillOutOfStock = { viewModel.prefillLowStockForCurrentProveedor(onlyOutOfStock = true) },
-                    onPrefillHabitual = { viewModel.prefillHabitualOrderForCurrentProveedor() },
-                    onSearchProductsFts = { q, provId -> viewModel.searchProductsFts(query = q, proveedorId = provId, limit = 120) },
-                    modifier = tabContentModifier,
+                    onPrefillProviderAlerts = { id ->
+                      viewModel.prefillStockAlertsForProveedor(proveedorId = id, onlyOutOfStock = false)
+                      selectedTab = TAB_PEDIR
+                    },
+                    modifier = Modifier.fillMaxSize(),
                   )
-                }
 
-                TAB_HISTORIAL -> HistorialPedidosScreen(
-                  pedidos = pedidos,
-                  openPendingPaymentsTrigger = openPendingPaymentsTrigger,
-                  onOpenBusinessProfile = { showBusinessProfileDialog = true },
-                  onExportPayables = { isXlsx ->
-                    val fmt = if (isXlsx) OrderTabularExporter.ExportFormat.XLSX else OrderTabularExporter.ExportFormat.CSV
-                    viewModel.exportPayablesTabular(context, fmt)
-                  },
-                  onOpenPedido = { id -> backStack.add(PedidoDetalleRoute(id)) },
-                  modifier = Modifier.fillMaxSize(),
-                )
+                  TAB_PEDIR -> {
+                    val previewPedido = remember(orderDraft, proveedores, productos) {
+                      viewModel.buildCurrentPedido(PedidoEstado.BORRADOR)
+                    }
+                    NuevoPedidoScreen(
+                      proveedores = proveedores,
+                      allProductos = productos,
+                      allCatalogos = catalogos,
+                      draft = orderDraft,
+                      currentPedidoPreview = previewPedido,
+                      lowStockThreshold = isaacPosSettings.lowStockThreshold,
+                      posMinStockById = posMinStockById,
+                      draftCountsByProveedor = draftCountsByProveedor,
+                      onSelectProveedor = { viewModel.startOrderForProveedor(it) },
+                      onOpenBarcodeScanner = { showBarcodeScanner = true },
+                      onOpenVoiceOrder = { showVoiceOrderDialog = true },
+                      onIncrementProduct = { viewModel.incrementProduct(it) },
+                      onDecrementProduct = { viewModel.decrementProduct(it) },
+                      onSelectProductFraction = { prod, fraction ->
+                        viewModel.setProductFraction(prod, fraction)
+                      },
+                      onSetProductQuantityAndPrice = { prod, qty, price, customUnit, saveToCatalog ->
+                        viewModel.setProductQuantityAndPrice(prod, qty, price, customUnit, saveToCatalog)
+                      },
+                      onAddManualItem = { n, c, u, p -> viewModel.addManualItem(n, c, u, p) },
+                      onRemoveManualItem = { viewModel.removeManualItem(it) },
+                      onNotesChange = { viewModel.setOrderNotes(it) },
+                      onClearDraft = { viewModel.clearOrderDraft() },
+                      onOpenProveedorCatalog = { id -> backStack.add(ProveedorDetalleRoute(id)) },
+                      onOpenPdf = { ruta, titulo -> backStack.add(VisorPdfRoute(ruta, titulo)) },
+                      onSaveDraft = {
+                        viewModel.saveCurrentOrder(PedidoEstado.BORRADOR) {
+                          selectedTab = TAB_PEDIDOS
+                        }
+                      },
+                      onOpenWhatsAppPreview = {
+                        val pedido = viewModel.buildCurrentPedido(PedidoEstado.ENVIADO)
+                        if (pedido != null) {
+                          whatsAppDialogPedido = pedido to true
+                        } else {
+                          viewModel.showMessage("Agrega al menos un producto al pedido")
+                        }
+                      },
+                      onGoToProveedores = { selectedTab = TAB_RESUMEN },
+                      onPrefillLowStock = { viewModel.prefillLowStockForCurrentProveedor(onlyOutOfStock = false) },
+                      onPrefillOutOfStock = { viewModel.prefillLowStockForCurrentProveedor(onlyOutOfStock = true) },
+                      onPrefillHabitual = { viewModel.prefillHabitualOrderForCurrentProveedor() },
+                      onSearchProductsFts = { q, provId -> viewModel.searchProductsFts(query = q, proveedorId = provId, limit = 120) },
+                      modifier = Modifier.fillMaxSize(),
+                    )
+                  }
+
+                  TAB_PEDIDOS -> HistorialPedidosScreen(
+                    pedidos = pedidos,
+                    openPendingPaymentsTrigger = openPendingPaymentsTrigger,
+                    onOpenBusinessProfile = { showBusinessProfileDialog = true },
+                    onExportPayables = { isXlsx ->
+                      val fmt = if (isXlsx) OrderTabularExporter.ExportFormat.XLSX else OrderTabularExporter.ExportFormat.CSV
+                      viewModel.exportPayablesTabular(context, fmt)
+                    },
+                    onOpenPedido = { id -> backStack.add(PedidoDetalleRoute(id)) },
+                    modifier = Modifier.fillMaxSize(),
+                  )
+
+                  TAB_COMPRAS -> PreciosInteligenciaScreen(
+                    summary = pricingSummary,
+                    pricingSettings = pricingSettings,
+                    lowStockThreshold = isaacPosSettings.lowStockThreshold,
+                    bcvRefreshing = bcvRefreshing,
+                    onFetchBcvRate = { viewModel.fetchOfficialBcvRate(silent = false) },
+                    onSavePricingSettings = { rate, src, iva, minSave ->
+                      viewModel.savePricingSettings(rate, src, iva, minSave)
+                    },
+                    onUpdateMinSavingsPercent = { viewModel.updateMinOptimalSavingsPercent(it) },
+                    onUpdateProductPackTax = { prodId, units, gravado ->
+                      viewModel.updateProductoPricingOverrides(prodId, units, gravado)
+                    },
+                    onCreateOptimalDrafts = { plan ->
+                      viewModel.createDraftOrdersFromOptimalPlan(plan) { created ->
+                        if (created > 0) {
+                          selectedTab = TAB_PEDIDOS
+                        }
+                      }
+                    },
+                    onExportCostVariations = { isXlsx ->
+                      val fmt = if (isXlsx) OrderTabularExporter.ExportFormat.XLSX else OrderTabularExporter.ExportFormat.CSV
+                      viewModel.exportCostVariationsTabular(context, fmt)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                  )
+
+                  TAB_AJUSTES -> {
+                    LaunchedEffect(Unit) { viewModel.refreshSyncHeartbeat() }
+                    AjustesScreen(
+                      isaacPosSyncedCount = isaacPosProductos.size,
+                      isaacPosLastSyncMillis = isaacPosSettings.lastSyncMillis,
+                      isaacPosSyncError = (isaacPosState as? IsaacPosSyncUiState.Error)?.message,
+                      syncHeartbeat = syncHeartbeat,
+                      criticalAlertsCount = totalCriticalAlerts,
+                      outOfStockCount = totalOutOfStock,
+                      aiConfigured = aiSettings.isConfigured,
+                      businessProfileConfigured = businessProfile.isConfigured,
+                      businessName = businessProfile.nombreNegocio,
+                      remindersEnabled = reminderSettings.enabled,
+                      themeMode = themeMode,
+                      otaAvailableTag = otaAvailableTag,
+                      onOpenIsaacPos = { backStack.add(IsaacPosSyncRoute) },
+                      onOpenStockAlerts = { onlyOut -> backStack.add(AlertasStockRoute(onlyOutOfStock = onlyOut)) },
+                      onOpenAiSettings = {
+                        viewModel.resetAiTestFeedback()
+                        showAiSettingsDialog = true
+                      },
+                      onOpenBusinessProfile = { showBusinessProfileDialog = true },
+                      onToggleReminders = { enabled ->
+                        viewModel.setRemindersEnabled(context, enabled, reminderSettings.hourOfDay, reminderSettings.minute)
+                      },
+                      onSendTestReminder = { viewModel.sendTestReminder(context) },
+                      onOpenBackup = {
+                        viewModel.resetBackupFeedback()
+                        showBackupDialog = true
+                      },
+                      onCycleTheme = onCycleTheme,
+                      onOpenOta = { showOtaDialog = true },
+                      modifier = Modifier.fillMaxSize(),
+                    )
+                  }
+                }
               }
 
-              FloatingCapsuleDock(
+              IndustrialBottomNavBar(
                 selectedTab = selectedTab,
                 orderBadgeCount = orderDraft.itemCount,
                 criticalAlertsCount = totalCriticalAlerts,
                 overduePaymentsCount = overdueCount,
+                settingsAttention = settingsNeedsAttention,
                 onSelectTab = { selectedTab = it },
-                onQuickAction = {
-                  if (selectedTab == TAB_PROVEEDORES && totalCriticalAlerts > 0) {
-                    backStack.add(AlertasStockRoute(onlyOutOfStock = false))
-                  } else {
-                    selectedTab = TAB_NUEVO_PEDIDO
-                  }
-                },
-                modifier = Modifier.align(Alignment.BottomCenter),
               )
             }
           }
@@ -406,7 +440,7 @@ fun MainNavigation(
               onClearLogo = { viewModel.clearProveedorLogo(route.proveedorId) },
               onStartOrder = {
                 viewModel.startOrderForProveedor(route.proveedorId)
-                selectedTab = TAB_NUEVO_PEDIDO
+                selectedTab = TAB_PEDIR
                 while (backStack.size > 1) {
                   backStack.removeLastOrNull()
                 }
@@ -480,7 +514,7 @@ fun MainNavigation(
               onStartOrderWithLowStock = {
                 viewModel.startOrderForProveedor(route.proveedorId)
                 viewModel.prefillLowStockForCurrentProveedor()
-                selectedTab = TAB_NUEVO_PEDIDO
+                selectedTab = TAB_PEDIR
                 while (backStack.size > 1) {
                   backStack.removeLastOrNull()
                 }
@@ -554,7 +588,7 @@ fun MainNavigation(
               onOpenIsaacPosConfig = { backStack.add(IsaacPosSyncRoute) },
               onOrderProviderAlerts = { provId, onlyOut ->
                 viewModel.prefillStockAlertsForProveedor(provId, onlyOutOfStock = onlyOut)
-                selectedTab = TAB_NUEVO_PEDIDO
+                selectedTab = TAB_PEDIR
                 while (backStack.size > 1) {
                   backStack.removeLastOrNull()
                 }
@@ -614,14 +648,14 @@ fun MainNavigation(
               },
               onEditDraft = { p ->
                 viewModel.loadPedidoIntoDraft(p, asDuplicate = false)
-                selectedTab = TAB_NUEVO_PEDIDO
+                selectedTab = TAB_PEDIR
                 while (backStack.size > 1) {
                   backStack.removeLastOrNull()
                 }
               },
               onDuplicateOrder = { p ->
                 viewModel.loadPedidoIntoDraft(p, asDuplicate = true)
-                selectedTab = TAB_NUEVO_PEDIDO
+                selectedTab = TAB_PEDIR
                 while (backStack.size > 1) {
                   backStack.removeLastOrNull()
                 }
@@ -837,7 +871,7 @@ fun MainNavigation(
                     onClick = {
                       barcodeResultDialog = null
                       viewModel.incrementProduct(prod)
-                      selectedTab = TAB_NUEVO_PEDIDO
+                      selectedTab = TAB_PEDIR
                       while (backStack.size > 1) backStack.removeLastOrNull()
                       viewModel.showMessage("Agregado \"${prod.nombre}\" al pedido")
                     },

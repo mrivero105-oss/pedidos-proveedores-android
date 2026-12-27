@@ -78,10 +78,7 @@ import com.pedidos.proveedores.domain.pricing.SupplierComparisonItem
 import com.pedidos.proveedores.ui.components.PricingSettingsDialog
 import com.pedidos.proveedores.ui.components.ProductPackTaxDialog
 import com.pedidos.proveedores.ui.theme.HealthyStockGreen
-import com.pedidos.proveedores.ui.theme.HeroGradientEndDark
-import com.pedidos.proveedores.ui.theme.HeroGradientEndLight
-import com.pedidos.proveedores.ui.theme.HeroGradientStartDark
-import com.pedidos.proveedores.ui.theme.HeroGradientStartLight
+import com.pedidos.proveedores.ui.theme.JetBrainsMonoFamily
 import com.pedidos.proveedores.ui.theme.LowStockAmber
 import com.pedidos.proveedores.ui.theme.ZeroStockRed
 import java.text.SimpleDateFormat
@@ -183,141 +180,142 @@ fun PreciosInteligenciaScreen(
   }
 
   val totalSubidas = summary.priceIncreaseCount
-  val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-  val heroBrush = remember(isDark) {
-    Brush.linearGradient(
-      colors = if (isDark) listOf(HeroGradientStartDark, HeroGradientEndDark)
-      else listOf(HeroGradientStartLight, HeroGradientEndLight)
-    )
-  }
 
   LazyColumn(
-    modifier = modifier.fillMaxSize(),
-    contentPadding = PaddingValues(bottom = 112.dp),
+    modifier = modifier
+      .fillMaxSize()
+      .background(MaterialTheme.colorScheme.background),
+    contentPadding = PaddingValues(bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    // Hero editorial OLED / Índigo con fila BCV + 3 KPIs-pestaña
+    // Cabecera plana Industrial Pro (sin degradado violeta) + tabs subrayadas
     item {
-      Box(
+      Column(
         modifier = Modifier
           .fillMaxWidth()
-          .background(heroBrush)
+          .background(MaterialTheme.colorScheme.background)
           .statusBarsPadding()
-          .padding(horizontal = 16.dp, vertical = 14.dp),
+          .padding(start = 16.dp, end = 16.dp, top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
             Text(
               text = "Compras",
-              style = MaterialTheme.typography.titleLarge,
-              fontWeight = FontWeight.Bold,
-              color = Color.White,
+              style = MaterialTheme.typography.headlineSmall,
+              fontWeight = FontWeight.SemiBold,
             )
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Text(
+              text = "Comparador neto, cambios y plan óptimo",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Surface(
+              color = MaterialTheme.colorScheme.surface,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.clickable(enabled = !bcvRefreshing, onClick = onFetchBcvRate),
             ) {
-              Surface(
-                color = Color.White.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.clickable(enabled = !bcvRefreshing, onClick = onFetchBcvRate),
+              Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
               ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                  verticalAlignment = Alignment.CenterVertically,
+                if (bcvRefreshing) {
+                  CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                } else {
+                  Icon(Icons.Rounded.Refresh, contentDescription = "Actualizar BCV", modifier = Modifier.size(13.dp))
+                }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                  text = if (pricingSettings.hasValidExchangeRate) {
+                    "BCV ${"%.2f".format(Locale.US, pricingSettings.tasaBsPorUsd)}"
+                  } else "BCV",
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                  fontWeight = FontWeight.Medium,
+                )
+              }
+            }
+            if (summary.priceChanges.isNotEmpty()) {
+              Box {
+                Surface(
+                  color = MaterialTheme.colorScheme.surface,
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                  shape = RoundedCornerShape(8.dp),
+                  modifier = Modifier.clickable { showExportMenu = true },
                 ) {
-                  if (bcvRefreshing) {
-                    CircularProgressIndicator(
-                      modifier = Modifier.size(12.dp),
-                      strokeWidth = 2.dp,
-                      color = Color.White,
-                    )
-                  } else {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Actualizar BCV", tint = Color.White, modifier = Modifier.size(14.dp))
+                  Box(modifier = Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.FileDownload, contentDescription = "Exportar variaciones", modifier = Modifier.size(16.dp))
                   }
-                  Spacer(Modifier.width(4.dp))
-                  Text(
-                    text = if (pricingSettings.hasValidExchangeRate) {
-                      "Bs ${"%.2f".format(Locale.US, pricingSettings.tasaBsPorUsd)}"
-                    } else {
-                      "Tasa BCV"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
+                }
+                DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
+                  DropdownMenuItem(
+                    text = { Text("Exportar variaciones (Excel .xlsx)") },
+                    onClick = { showExportMenu = false; onExportCostVariations(true) },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("Exportar variaciones (CSV)") },
+                    onClick = { showExportMenu = false; onExportCostVariations(false) },
                   )
                 }
               }
-              if (summary.priceChanges.isNotEmpty()) {
-                Box {
-                  Surface(
-                    color = Color.White.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.clickable { showExportMenu = true },
-                  ) {
-                    Box(modifier = Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
-                      Icon(Icons.Rounded.FileDownload, contentDescription = "Exportar variaciones", tint = Color.White, modifier = Modifier.size(17.dp))
-                    }
-                  }
-                  DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
-                    DropdownMenuItem(
-                      text = { Text("Exportar variaciones (Excel .xlsx)") },
-                      onClick = { showExportMenu = false; onExportCostVariations(true) },
-                    )
-                    DropdownMenuItem(
-                      text = { Text("Exportar variaciones (CSV)") },
-                      onClick = { showExportMenu = false; onExportCostVariations(false) },
-                    )
-                  }
-                }
-              }
-              Surface(
-                color = Color.White.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.clickable { showSettingsDialog = true },
-              ) {
-                Box(modifier = Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
-                  Icon(Icons.Rounded.Tune, contentDescription = "Ajustes", tint = Color.White, modifier = Modifier.size(17.dp))
-                }
+            }
+            Surface(
+              color = MaterialTheme.colorScheme.surface,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.clickable { showSettingsDialog = true },
+            ) {
+              Box(modifier = Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Tune, contentDescription = "Ajustes", modifier = Modifier.size(16.dp))
               }
             }
           }
+        }
 
-          // Los 3 KPIs sirven directo como selector de sub-vista (sin fila duplicada de chips)
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            PricingHeroKpi(
-              value = summary.comparisons.size.toString(),
-              label = "Comparador",
-              accent = Color(0xFF7DD3FC),
-              selected = selectedSubTab == SUBTAB_COMPARADOR,
-              onClick = { selectedSubTab = SUBTAB_COMPARADOR },
-              modifier = Modifier.weight(1f),
-            )
-            PricingHeroKpi(
-              value = summary.priceChanges.size.toString(),
-              label = if (totalSubidas > 0) "Subidas ($totalSubidas)" else "Cambios",
-              accent = if (totalSubidas > 0) Color(0xFFFCD34D) else Color(0xFF6EE7B7),
-              selected = selectedSubTab == SUBTAB_SUBIDAS,
-              onClick = { selectedSubTab = SUBTAB_SUBIDAS },
-              modifier = Modifier.weight(1f),
-            )
-            PricingHeroKpi(
-              value = optimalPlan.lines.size.toString(),
-              label = "Pedido óptimo",
-              accent = Color(0xFF6EE7B7),
-              selected = selectedSubTab == SUBTAB_OPTIMO,
-              onClick = { selectedSubTab = SUBTAB_OPTIMO },
-              modifier = Modifier.weight(1f),
-            )
+        // Tabs subrayadas limpias estilo financiero
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+          val tabs = listOf(
+            Triple(SUBTAB_COMPARADOR, "Comparar (${summary.comparisons.size})", MaterialTheme.colorScheme.primary),
+            Triple(SUBTAB_SUBIDAS, if (totalSubidas > 0) "Cambios ($totalSubidas ↑)" else "Cambios (${summary.priceChanges.size})", if (totalSubidas > 0) ZeroStockRed else MaterialTheme.colorScheme.primary),
+            Triple(SUBTAB_OPTIMO, "Óptimo (${optimalPlan.lines.size})", MaterialTheme.colorScheme.primary),
+          )
+          tabs.forEach { (id, label, accentColor) ->
+            val sel = selectedSubTab == id
+            Column(
+              modifier = Modifier
+                .clickable { selectedSubTab = id }
+                .padding(vertical = 2.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (sel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Box(
+                modifier = Modifier
+                  .padding(top = 7.dp)
+                  .height(2.dp)
+                  .width(42.dp)
+                  .background(if (sel) accentColor else Color.Transparent),
+              )
+            }
           }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
       }
     }
 

@@ -1,6 +1,7 @@
 package com.pedidos.proveedores.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,41 +20,33 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,29 +58,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pedidos.proveedores.domain.model.CatalogoArchivo
 import com.pedidos.proveedores.domain.model.CatalogoFormato
+import com.pedidos.proveedores.domain.model.OrderFraction
+import com.pedidos.proveedores.domain.model.OrderFractionCalculator
 import com.pedidos.proveedores.domain.model.Pedido
 import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.ProveedorResumen
 import com.pedidos.proveedores.domain.model.StockAlertLevel
-import com.pedidos.proveedores.domain.model.OrderFraction
-import com.pedidos.proveedores.domain.model.OrderFractionCalculator
 import com.pedidos.proveedores.domain.model.classifyStockAlert
 import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.OrderDraftState
+import com.pedidos.proveedores.ui.components.EditorialSectionHeader
+import com.pedidos.proveedores.ui.components.IndustrialSurfaceGroup
 import com.pedidos.proveedores.ui.components.ManualOrderItemDialog
 import com.pedidos.proveedores.ui.components.ProductThumbnail
 import com.pedidos.proveedores.ui.components.QuantityInputDialog
+import com.pedidos.proveedores.ui.components.StatusDotLabel
 import com.pedidos.proveedores.ui.theme.HealthyStockGreen
 import com.pedidos.proveedores.ui.theme.LowStockAmber
-import com.pedidos.proveedores.ui.theme.WhatsAppGreen
 import com.pedidos.proveedores.ui.theme.ZeroStockRed
 
+/**
+ * Pestaña 1 — Pedir (Industrial Pro):
+ * Selector desplegable compacto de proveedor + acciones secundarias agrupadas en menú ⋮
+ * para liberar espacio vertical real y mostrar más productos en pantalla.
+ */
 @Composable
 fun NuevoPedidoScreen(
   proveedores: List<ProveedorResumen>,
@@ -126,38 +127,42 @@ fun NuevoPedidoScreen(
   var onlyLowStock by remember { mutableStateOf(false) }
   var showManualDialog by remember { mutableStateOf(false) }
   var showClearConfirm by remember { mutableStateOf(false) }
+  var showProviderMenu by remember { mutableStateOf(false) }
+  var showMoreMenu by remember { mutableStateOf(false) }
   var quantityDialogProduct by remember { mutableStateOf<Producto?>(null) }
 
   if (proveedores.isEmpty()) {
     Box(
       modifier = modifier
         .fillMaxSize()
+        .background(MaterialTheme.colorScheme.background)
         .padding(24.dp),
       contentAlignment = Alignment.Center,
     ) {
       Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Icon(
           Icons.Rounded.Storefront,
           contentDescription = null,
-          modifier = Modifier.size(48.dp),
-          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(36.dp),
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Text("Primero agrega un proveedor", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
-          "Primero agrega un proveedor",
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.Bold,
-        )
-        Text(
-          "Crea tus proveedores y sube sus catálogos en PDF, Excel o CSV para armar pedidos en segundos.",
-          style = MaterialTheme.typography.bodyMedium,
+          "Crea tus proveedores en Resumen o sincroniza desde Isaac POS en Ajustes.",
+          style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Button(onClick = onGoToProveedores) {
-          Text("Ir a Proveedores")
-        }
+        Button(
+          onClick = onGoToProveedores,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.secondary,
+            contentColor = MaterialTheme.colorScheme.onSecondary,
+          ),
+          shape = RoundedCornerShape(8.dp),
+        ) { Text("Ir a Resumen") }
       }
     }
     return
@@ -167,10 +172,8 @@ fun NuevoPedidoScreen(
   val selectedProvResumen = matchedProvResumen ?: proveedores.first()
   val selectedProv = selectedProvResumen.proveedor
 
-  androidx.compose.runtime.LaunchedEffect(matchedProvResumen, selectedProv.id) {
-    if (matchedProvResumen == null) {
-      onSelectProveedor(selectedProv.id)
-    }
+  LaunchedEffect(matchedProvResumen, selectedProv.id) {
+    if (matchedProvResumen == null) onSelectProveedor(selectedProv.id)
   }
 
   val provProducts = remember(allProductos, selectedProv.id) {
@@ -181,9 +184,7 @@ fun NuevoPedidoScreen(
   }
 
   val hasPosStockData = remember(provProducts) { provProducts.any { it.stockPos != null } }
-  val outOfStockCount = remember(provProducts) {
-    provProducts.count { it.stockPos != null && it.stockPos <= 0.0 }
-  }
+  val outOfStockCount = remember(provProducts) { provProducts.count { it.stockPos != null && it.stockPos <= 0.0 } }
   val lowStockCount = remember(provProducts, lowStockThreshold, posMinStockById) {
     provProducts.count { prod ->
       val minPos = prod.isaacPosId?.let { posMinStockById[it] }
@@ -193,15 +194,9 @@ fun NuevoPedidoScreen(
   }
 
   var ftsIds by remember { mutableStateOf<Set<Long>?>(null) }
-
   LaunchedEffect(searchQuery, selectedProv.id, provProducts) {
     val q = searchQuery.trim()
-    if (q.length < 2) {
-      ftsIds = null
-    } else {
-      val hits = onSearchProductsFts(q, selectedProv.id)
-      ftsIds = hits.map { it.id }.toSet()
-    }
+    ftsIds = if (q.length < 2) null else onSearchProductsFts(q, selectedProv.id).map { it.id }.toSet()
   }
 
   val filteredProducts = remember(
@@ -235,125 +230,169 @@ fun NuevoPedidoScreen(
     }
   }
 
-  Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .background(MaterialTheme.colorScheme.background)
+      .statusBarsPadding(),
+  ) {
+    // 1. Cabecera ultra-compacta: selector desplegable de proveedor + EAN + Voz + Menú ⋮
     Column(
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 16.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = if (draft.editingPedidoId != null) "Editando borrador" else "Armar Pedido",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-          )
-          Text(
-            text = "Borrador guardado automáticamente",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          IconButton(
-            onClick = onOpenBarcodeScanner,
-            modifier = Modifier.size(34.dp),
-          ) {
-            Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Escanear EAN", modifier = Modifier.size(19.dp))
-          }
-          IconButton(
-            onClick = onOpenVoiceOrder,
-            modifier = Modifier.size(34.dp),
-          ) {
-            Icon(Icons.Rounded.Mic, contentDescription = "Dictar pedido por voz", modifier = Modifier.size(19.dp))
-          }
-          if (latestPdf != null) {
-            TextButton(
-              onClick = { onOpenPdf(latestPdf.rutaLocal, latestPdf.nombreArchivo) },
-              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-            ) {
-              Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(3.dp))
-              Text("PDF", style = MaterialTheme.typography.labelMedium)
-            }
-          }
-          TextButton(
-            onClick = { showManualDialog = true },
-            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-          ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(2.dp))
-            Text("Manual", style = MaterialTheme.typography.labelMedium)
-          }
-          if (draft.itemCount > 0) {
-            TextButton(
-              onClick = { showClearConfirm = true },
-              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-            ) {
-              Text("Limpiar", style = MaterialTheme.typography.labelMedium)
-            }
-          }
-        }
-      }
-
-      // Selector horizontal de proveedor (con contador de borradores guardados por proveedor)
-      LazyRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(top = 6.dp),
       ) {
-        items(proveedores, key = { it.proveedor.id }) { item ->
-          val draftCnt = draftCountsByProveedor[item.proveedor.id] ?: 0
-          val chipText = if (draftCnt > 0) "${item.proveedor.nombre} ($draftCnt)" else item.proveedor.nombre
-          FilterChip(
-            selected = item.proveedor.id == selectedProv.id,
-            onClick = { onSelectProveedor(item.proveedor.id) },
-            shape = CircleShape,
-            label = { Text(chipText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-          )
+        Box(modifier = Modifier.weight(1f)) {
+          Surface(
+            onClick = { showProviderMenu = true },
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 11.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = if (draft.editingPedidoId != null) "Editando borrador" else "Proveedor",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val cnt = draftCountsByProveedor[selectedProv.id] ?: 0
+                Text(
+                  text = if (cnt > 0) "${selectedProv.nombre} ($cnt)" else selectedProv.nombre,
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Icon(
+                Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "Cambiar proveedor",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
+          DropdownMenu(expanded = showProviderMenu, onDismissRequest = { showProviderMenu = false }) {
+            proveedores.forEach { item ->
+              val dCnt = draftCountsByProveedor[item.proveedor.id] ?: 0
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    text = if (dCnt > 0) "${item.proveedor.nombre} ($dCnt)" else item.proveedor.nombre,
+                    fontWeight = if (item.proveedor.id == selectedProv.id) FontWeight.SemiBold else FontWeight.Normal,
+                  )
+                },
+                onClick = {
+                  showProviderMenu = false
+                  onSelectProveedor(item.proveedor.id)
+                },
+              )
+            }
+          }
+        }
+
+        Surface(
+          onClick = onOpenBarcodeScanner,
+          shape = RoundedCornerShape(8.dp),
+          color = MaterialTheme.colorScheme.surface,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          modifier = Modifier.size(38.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Escanear EAN", modifier = Modifier.size(18.dp))
+          }
+        }
+        Surface(
+          onClick = onOpenVoiceOrder,
+          shape = RoundedCornerShape(8.dp),
+          color = MaterialTheme.colorScheme.surface,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          modifier = Modifier.size(38.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Mic, contentDescription = "Dictar por voz", modifier = Modifier.size(18.dp))
+          }
+        }
+        Box {
+          Surface(
+            onClick = { showMoreMenu = true },
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.size(38.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(Icons.Rounded.MoreVert, contentDescription = "Más acciones", modifier = Modifier.size(18.dp))
+            }
+          }
+          DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+            DropdownMenuItem(
+              text = { Text("Agregar ítem manual") },
+              onClick = { showMoreMenu = false; showManualDialog = true },
+            )
+            if (outOfStockCount > 0) {
+              DropdownMenuItem(
+                text = { Text("Prellenar agotados ($outOfStockCount)") },
+                onClick = { showMoreMenu = false; onPrefillOutOfStock(); onlySelected = true },
+              )
+            }
+            if (lowStockCount > 0) {
+              DropdownMenuItem(
+                text = { Text("Prellenar bajo mínimo ($lowStockCount)") },
+                onClick = { showMoreMenu = false; onPrefillLowStock(); onlySelected = true },
+              )
+            }
+            DropdownMenuItem(
+              text = { Text("Prellenar pedido habitual") },
+              onClick = { showMoreMenu = false; onPrefillHabitual(); onlySelected = true },
+            )
+            if (latestPdf != null) {
+              DropdownMenuItem(
+                text = { Text("Ver catálogo PDF") },
+                onClick = { showMoreMenu = false; onOpenPdf(latestPdf.rutaLocal, latestPdf.nombreArchivo) },
+              )
+            }
+            if (draft.itemCount > 0) {
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+              DropdownMenuItem(
+                text = { Text("Limpiar borrador", color = ZeroStockRed) },
+                onClick = { showMoreMenu = false; showClearConfirm = true },
+              )
+            }
+          }
         }
       }
 
-      if (showClearConfirm) {
-        AlertDialog(
-          onDismissRequest = { showClearConfirm = false },
-          title = { Text("Limpiar borrador") },
-          text = { Text("Se quitarán los ${draft.itemCount} ítem(s) del borrador de ${selectedProv.nombre}.") },
-          confirmButton = {
-            Button(
-              onClick = {
-                showClearConfirm = false
-                onClearDraft()
-              }
-            ) { Text("Limpiar") }
-          },
-          dismissButton = {
-            TextButton(onClick = { showClearConfirm = false }) { Text("Cancelar") }
-          },
-        )
-      }
-
-      Spacer(Modifier.height(6.dp))
-
-      // Buscador editorial redondeado
+      // 2. Buscador + filtros minimalistas en línea
       OutlinedTextField(
         value = searchQuery,
         onValueChange = { searchQuery = it },
-        placeholder = { Text("Buscar en ${selectedProv.nombre}...") },
-        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(19.dp)) },
+        placeholder = { Text("Buscar producto o código...", style = MaterialTheme.typography.bodyMedium) },
+        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(17.dp)) },
         trailingIcon = if (searchQuery.isNotEmpty()) {
           {
-            IconButton(onClick = { searchQuery = "" }) {
-              Icon(Icons.Rounded.Close, contentDescription = "Limpiar búsqueda", modifier = Modifier.size(18.dp))
+            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(30.dp)) {
+              Icon(Icons.Rounded.Close, contentDescription = "Limpiar", modifier = Modifier.size(16.dp))
             }
           }
         } else null,
         singleLine = true,
-        shape = RoundedCornerShape(18.dp),
-        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+        shape = RoundedCornerShape(10.dp),
+        colors = OutlinedTextFieldDefaults.colors(
           focusedContainerColor = MaterialTheme.colorScheme.surface,
           unfocusedContainerColor = MaterialTheme.colorScheme.surface,
           focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -362,93 +401,43 @@ fun NuevoPedidoScreen(
         modifier = Modifier.fillMaxWidth(),
       )
 
-      Spacer(Modifier.height(4.dp))
-      // Una sola fila horizontal para todos los filtros + prellenar bajo stock (ahorra ~56.dp fijos)
-      LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         item {
-          FilterChip(
+          CompactFilterPill(
+            text = "En pedido (${draft.itemCount})",
             selected = onlySelected,
             onClick = { onlySelected = !onlySelected },
-            label = { Text("En pedido (${draft.itemCount})") },
           )
         }
         if (hasPosStockData && outOfStockCount > 0) {
           item {
-            FilterChip(
+            CompactFilterPill(
+              text = "Agotados ($outOfStockCount)",
               selected = onlyOutOfStock,
+              dotColor = ZeroStockRed,
               onClick = {
                 onlyOutOfStock = !onlyOutOfStock
                 if (onlyOutOfStock) onlyLowStock = false
               },
-              leadingIcon = {
-                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ZeroStockRed, modifier = Modifier.size(15.dp))
-              },
-              label = { Text("Agotados ($outOfStockCount)") },
             )
           }
         }
-        if (hasPosStockData) {
+        if (hasPosStockData && lowStockCount > 0) {
           item {
-            FilterChip(
+            CompactFilterPill(
+              text = "Bajo mín. ($lowStockCount)",
               selected = onlyLowStock,
+              dotColor = LowStockAmber,
               onClick = {
                 onlyLowStock = !onlyLowStock
                 if (onlyLowStock) onlyOutOfStock = false
               },
-              label = { Text("Por agotarse ($lowStockCount)") },
             )
           }
-        }
-        if (outOfStockCount > 0) {
-          item {
-            FilterChip(
-              selected = false,
-              onClick = {
-                onPrefillOutOfStock()
-                onlySelected = true
-              },
-              leadingIcon = {
-                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ZeroStockRed, modifier = Modifier.size(15.dp))
-              },
-              label = { Text("Pedir agotados ($outOfStockCount)") },
-            )
-          }
-        }
-        if (lowStockCount > 0) {
-          item {
-            FilterChip(
-              selected = false,
-              onClick = {
-                onPrefillLowStock()
-                onlySelected = true
-              },
-              leadingIcon = {
-                Icon(Icons.Rounded.WarningAmber, contentDescription = null, modifier = Modifier.size(15.dp))
-              },
-              label = { Text("Prellenar ($lowStockCount)") },
-            )
-          }
-        }
-        item {
-          FilterChip(
-            selected = false,
-            onClick = {
-              onPrefillHabitual()
-              onlySelected = true
-            },
-            leadingIcon = {
-              Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(15.dp))
-            },
-            label = { Text("Habitual") },
-          )
         }
       }
 
-      // Barra de progreso hacia pedido mínimo del proveedor (USD y/o bultos)
+      // 3. Indicador discreto de pedido mínimo si aplica
       val minUsd = selectedProv.pedidoMinimoUsd
       val minBultos = selectedProv.pedidoMinimoBultos
       if (minUsd != null || minBultos != null) {
@@ -458,111 +447,78 @@ fun NuevoPedidoScreen(
         val bultosRatio = if (minBultos != null && minBultos > 0.0) (currentBultos / minBultos).toFloat().coerceIn(0f, 1f) else 1f
         val progress = minOf(usdRatio, bultosRatio)
         val reached = (minUsd == null || currentUsd >= minUsd) && (minBultos == null || currentBultos >= minBultos)
-        val barColor = if (reached) HealthyStockGreen else LowStockAmber
-
-        Spacer(Modifier.height(6.dp))
-        Surface(
-          color = MaterialTheme.colorScheme.surface,
-          shape = RoundedCornerShape(20.dp),
-          border = BorderStroke(1.dp, barColor.copy(alpha = 0.35f)),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        val barColor = if (reached) HealthyStockGreen else MaterialTheme.colorScheme.primary
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
           ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                  imageVector = if (reached) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-                  contentDescription = null,
-                  tint = barColor,
-                  modifier = Modifier.size(14.dp),
-                )
-                Spacer(Modifier.width(5.dp))
-                val statusText = if (reached) {
-                  "Pedido mínimo alcanzado"
-                } else {
-                  buildList {
-                    if (minUsd != null && currentUsd < minUsd) {
-                      add("Faltan ${PriceParser.formatCurrency(minUsd - currentUsd)}")
-                    }
-                    if (minBultos != null && currentBultos < minBultos) {
-                      add("Faltan ${PriceParser.formatQuantity(minBultos - currentBultos)} bultos")
-                    }
-                  }.joinToString(" · ")
-                }
-                Text(
-                  text = statusText,
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.SemiBold,
-                  color = barColor,
-                )
-              }
-              val goalText = buildList {
+            Text(
+              text = if (reached) "Mínimo alcanzado" else buildList {
+                if (minUsd != null && currentUsd < minUsd) add("Faltan ${PriceParser.formatCurrency(minUsd - currentUsd)}")
+                if (minBultos != null && currentBultos < minBultos) add("Faltan ${PriceParser.formatQuantity(minBultos - currentBultos)} b.")
+              }.joinToString(" · "),
+              style = MaterialTheme.typography.labelSmall,
+              color = if (reached) HealthyStockGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+              text = buildList {
                 if (minUsd != null) add("${PriceParser.formatCurrency(currentUsd)} / ${PriceParser.formatCurrency(minUsd)}")
                 if (minBultos != null) add("${PriceParser.formatQuantity(currentBultos)} / $minBultos b.")
-              }.joinToString(" · ")
-              Text(
-                text = goalText,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            LinearProgressIndicator(
-              progress = { progress },
-              color = barColor,
-              trackColor = MaterialTheme.colorScheme.surfaceVariant,
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(CircleShape),
+              }.joinToString(" · "),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
+          LinearProgressIndicator(
+            progress = { progress },
+            color = barColor,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(3.dp)
+              .clip(RoundedCornerShape(2.dp)),
+          )
         }
       }
     }
 
+    // 4. Catálogo continuo tipo registro (ledger)
     LazyColumn(
       modifier = Modifier
         .weight(1f)
         .padding(horizontal = 16.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-      contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+      contentPadding = PaddingValues(top = 2.dp, bottom = 14.dp),
     ) {
       if (provProducts.isEmpty()) {
         item {
-          Card(
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
+          IndustrialSurfaceGroup {
             Column(
               modifier = Modifier.padding(16.dp),
-              verticalArrangement = Arrangement.spacedBy(10.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+              Text("${selectedProv.nombre} aún no tiene catálogo.", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
               Text(
-                "${selectedProv.nombre} aún no tiene productos en su catálogo.",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-              )
-              Text(
-                "Puedes subir su catálogo en PDF, Excel o CSV antes de pedir, o añadir ítems manualmente.",
+                "Sube su PDF, Excel o CSV antes de pedir, o agrega productos manualmente.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { onOpenProveedorCatalog(selectedProv.id) }) {
-                  Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                Button(
+                  onClick = { onOpenProveedorCatalog(selectedProv.id) },
+                  colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                  ),
+                  shape = RoundedCornerShape(8.dp),
+                ) {
+                  Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(6.dp))
                   Text("Subir catálogo")
                 }
-                OutlinedButton(onClick = { showManualDialog = true }) {
-                  Text("+ Ítem manual")
+                OutlinedButton(onClick = { showManualDialog = true }, shape = RoundedCornerShape(8.dp)) {
+                  Text("Ítem manual")
                 }
               }
             }
@@ -571,160 +527,150 @@ fun NuevoPedidoScreen(
       } else if (filteredProducts.isEmpty()) {
         item {
           Text(
-            text = if (onlySelected) "Todavía no agregaste productos de este catálogo."
-            else "No se encontraron productos para \"$searchQuery\".",
-            style = MaterialTheme.typography.bodyMedium,
+            text = if (onlySelected) "Todavía no agregaste productos a este pedido."
+            else "No hay productos para \"$searchQuery\".",
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 16.dp),
+            modifier = Modifier.padding(vertical = 20.dp),
           )
         }
       } else {
-        items(filteredProducts, key = { "order_prod_${it.id}" }) { producto ->
-          val qty = draft.quantitiesByProductId[producto.id] ?: 0.0
-          val effectivePrice = draft.effectivePriceFor(producto)
-          val effectiveUnit = draft.effectiveUnitFor(producto)
-          val effectiveMin = maxOf(
-            lowStockThreshold,
-            producto.isaacPosId?.let { posMinStockById[it] } ?: lowStockThreshold,
-          )
-          ProductOrderCard(
-            producto = producto,
-            effectiveUnit = effectiveUnit,
-            effectivePrice = effectivePrice,
-            lowStockThreshold = effectiveMin,
-            quantity = qty,
-            onIncrement = { onIncrementProduct(producto) },
-            onDecrement = { onDecrementProduct(producto) },
-            onSelectFraction = { fraction -> onSelectProductFraction(producto, fraction) },
-            onQuantityClick = { quantityDialogProduct = producto },
-          )
+        item {
+          IndustrialSurfaceGroup {
+            filteredProducts.forEachIndexed { idx, producto ->
+              if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+              val qty = draft.quantitiesByProductId[producto.id] ?: 0.0
+              val effectivePrice = draft.effectivePriceFor(producto)
+              val effectiveUnit = draft.effectiveUnitFor(producto)
+              val effectiveMin = maxOf(
+                lowStockThreshold,
+                producto.isaacPosId?.let { posMinStockById[it] } ?: lowStockThreshold,
+              )
+              ProductOrderLedgerRow(
+                producto = producto,
+                effectiveUnit = effectiveUnit,
+                effectivePrice = effectivePrice,
+                lowStockThreshold = effectiveMin,
+                quantity = qty,
+                onIncrement = { onIncrementProduct(producto) },
+                onDecrement = { onDecrementProduct(producto) },
+                onSelectFraction = { fraction -> onSelectProductFraction(producto, fraction) },
+                onQuantityClick = { quantityDialogProduct = producto },
+              )
+            }
+          }
         }
       }
 
-      // Ítems manuales fuera de catálogo
       if (draft.manualItems.isNotEmpty()) {
         item {
-          Spacer(Modifier.height(4.dp))
-          Text(
-            text = "Ítems manuales (${draft.manualItems.size})",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-          )
-        }
-        itemsIndexed(draft.manualItems) { index, item ->
-          Card(
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(item.nombre, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                val qtyLine = buildString {
-                  append("${PriceParser.formatQuantity(item.cantidad)} ${item.unidad}")
-                  item.precioUnitario?.let { append(" · ${PriceParser.formatCurrency(it)}") }
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            EditorialSectionHeader("Ítems manuales (${draft.manualItems.size})")
+            IndustrialSurfaceGroup {
+              draft.manualItems.forEachIndexed { index, item ->
+                if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 13.dp, vertical = 9.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(item.nombre, style = MaterialTheme.typography.titleSmall)
+                    val line = buildString {
+                      append("${PriceParser.formatQuantity(item.cantidad)} ${item.unidad}")
+                      item.precioUnitario?.let { append(" · ${PriceParser.formatCurrency(it)}") }
+                    }
+                    Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  }
+                  IconButton(onClick = { onRemoveManualItem(index) }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Quitar", modifier = Modifier.size(18.dp))
+                  }
                 }
-                Text(
-                  qtyLine,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              IconButton(onClick = { onRemoveManualItem(index) }) {
-                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Quitar")
               }
             }
           }
         }
       }
 
-      // Notas del pedido
       item {
-        Spacer(Modifier.height(6.dp))
         OutlinedTextField(
           value = draft.notas,
           onValueChange = onNotesChange,
           label = { Text("Notas para el proveedor (opcional)") },
-          placeholder = { Text("Ej. Entregar mañana antes de las 11hs") },
-          maxLines = 3,
-          shape = RoundedCornerShape(14.dp),
+          placeholder = { Text("Ej. Entregar mañana antes de las 11am") },
+          maxLines = 2,
+          shape = RoundedCornerShape(10.dp),
           modifier = Modifier.fillMaxWidth(),
         )
       }
     }
 
-    // Tarjeta inferior editorial con totales y botones de envío (flotando limpia sobre el Dock)
-    Surface(
-      shape = RoundedCornerShape(22.dp),
-      color = MaterialTheme.colorScheme.surface,
-      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-      shadowElevation = 4.dp,
+    // 5. Barra inferior plana fija con línea 1dp (cero sombra ni cápsula)
+    Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 14.dp, vertical = 6.dp),
+        .background(MaterialTheme.colorScheme.surface),
     ) {
-      Column(
+      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+          .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Column(modifier = Modifier.weight(1f)) {
           val itemsCount = currentPedidoPreview?.items?.size ?: 0
-          val totalQty = currentPedidoPreview?.totalCantidad ?: 0.0
           Text(
-            text = "$itemsCount producto(s) · Cant.: ${PriceParser.formatQuantity(totalQty)}",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Medium,
+            text = "$itemsCount ítem(s) · Total est.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-          currentPedidoPreview?.totalEstimado?.let { total ->
-            Text(
-              text = "Est.: ${PriceParser.formatCurrency(total)}",
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.primary,
-            )
-          }
+          Text(
+            text = currentPedidoPreview?.totalEstimado?.let { PriceParser.formatCurrency(it) } ?: "$0.00",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
         }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        OutlinedButton(
+          onClick = onSaveDraft,
+          enabled = draft.itemCount > 0,
+          shape = RoundedCornerShape(8.dp),
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         ) {
-          OutlinedButton(
-            onClick = onSaveDraft,
-            enabled = draft.itemCount > 0,
-            modifier = Modifier.weight(0.42f),
-          ) {
-            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Borrador")
-          }
-          Button(
-            onClick = onOpenWhatsAppPreview,
-            enabled = draft.itemCount > 0,
-            colors = ButtonDefaults.buttonColors(
-              containerColor = WhatsAppGreen,
-              contentColor = Color.White,
-            ),
-            modifier = Modifier.weight(0.58f),
-          ) {
-            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Enviar WhatsApp")
-          }
+          Text("Borrador")
+        }
+        Button(
+          onClick = onOpenWhatsAppPreview,
+          enabled = draft.itemCount > 0,
+          shape = RoundedCornerShape(8.dp),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.secondary,
+            contentColor = MaterialTheme.colorScheme.onSecondary,
+          ),
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+          Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Enviar")
         }
       }
     }
+  }
+
+  if (showClearConfirm) {
+    AlertDialog(
+      onDismissRequest = { showClearConfirm = false },
+      title = { Text("Limpiar borrador") },
+      text = { Text("Se quitarán los ${draft.itemCount} ítem(s) del borrador de ${selectedProv.nombre}.") },
+      confirmButton = {
+        Button(onClick = { showClearConfirm = false; onClearDraft() }) { Text("Limpiar") }
+      },
+      dismissButton = {
+        TextButton(onClick = { showClearConfirm = false }) { Text("Cancelar") }
+      },
+    )
   }
 
   if (showManualDialog) {
@@ -753,7 +699,46 @@ fun NuevoPedidoScreen(
 }
 
 @Composable
-private fun ProductOrderCard(
+private fun CompactFilterPill(
+  text: String,
+  selected: Boolean,
+  dotColor: Color? = null,
+  onClick: () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(6.dp),
+    color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surface,
+    border = BorderStroke(
+      1.dp,
+      if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+    ),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+      if (dotColor != null && !selected) {
+        Box(
+          modifier = Modifier
+            .size(6.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(dotColor),
+        )
+      }
+      Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        color = if (selected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurface,
+      )
+    }
+  }
+}
+
+@Composable
+private fun ProductOrderLedgerRow(
   producto: Producto,
   effectiveUnit: String,
   effectivePrice: Double?,
@@ -770,143 +755,150 @@ private fun ProductOrderCard(
   }
   val isFractioned = !effectiveUnit.trim().equals(producto.unidad.trim(), ignoreCase = true)
 
-  Card(
-    shape = RoundedCornerShape(20.dp),
-    colors = CardDefaults.cardColors(
-      containerColor = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-      } else {
-        MaterialTheme.colorScheme.surface
-      }
-    ),
-    border = BorderStroke(
-      width = if (isSelected) 1.5.dp else 1.dp,
-      color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-    ),
-    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+  Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clickable(onClick = onQuantityClick),
+      .background(
+        if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        else Color.Transparent
+      )
+      .clickable(onClick = onQuantityClick)
+      .padding(horizontal = 13.dp, vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 13.dp, vertical = 11.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        if (!producto.imagenRuta.isNullOrBlank()) {
-          ProductThumbnail(
-            imagePath = producto.imagenRuta,
-            contentDescription = producto.nombre,
-            size = 42.dp,
-          )
-          Spacer(Modifier.width(8.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = producto.nombre,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-          )
-          val subtitle = buildList {
+      if (!producto.imagenRuta.isNullOrBlank()) {
+        ProductThumbnail(
+          imagePath = producto.imagenRuta,
+          contentDescription = producto.nombre,
+          size = 38.dp,
+        )
+      }
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+          text = producto.nombre,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Medium,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          val line = buildList {
             add(effectiveUnit.ifBlank { "u" })
-            if (effectivePrice != null) add(PriceParser.formatCurrency(effectivePrice))
-            if (isSelected && effectivePrice != null && quantity != 1.0) {
-              add("= ${PriceParser.formatCurrency(effectivePrice * quantity)}")
-            }
+            effectivePrice?.let { add(PriceParser.formatCurrency(it)) }
           }.joinToString(" · ")
           Text(
-            text = subtitle,
+            text = line,
             style = MaterialTheme.typography.bodySmall,
             color = if (isFractioned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = if (isFractioned) FontWeight.SemiBold else FontWeight.Normal,
           )
           if (producto.stockPos != null) {
-            Spacer(Modifier.height(3.dp))
-            StockPosBadge(stock = producto.stockPos, isLow = producto.stockPos <= lowStockThreshold)
+            val stDot = when {
+              producto.stockPos <= 0.0 -> ZeroStockRed
+              producto.stockPos <= lowStockThreshold -> LowStockAmber
+              else -> HealthyStockGreen
+            }
+            StatusDotLabel(
+              text = if (producto.stockPos <= 0.0) "0" else PriceParser.formatQuantity(producto.stockPos),
+              dotColor = stDot,
+              textColor = if (producto.stockPos <= 0.0) ZeroStockRed else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           }
         }
-        Spacer(Modifier.width(6.dp))
-        if (!isSelected) {
-          FilledTonalButton(
-            onClick = onIncrement,
-            shape = RoundedCornerShape(10.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-          ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(3.dp))
-            Text("Pedir", style = MaterialTheme.typography.labelLarge)
-          }
-        } else {
+      }
+      if (!isSelected) {
+        Surface(
+          onClick = onIncrement,
+          shape = RoundedCornerShape(7.dp),
+          color = MaterialTheme.colorScheme.surfaceVariant,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
           Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
           ) {
-            FilledTonalIconButton(onClick = onDecrement, modifier = Modifier.size(32.dp)) {
-              Icon(Icons.Rounded.Remove, contentDescription = "Restar", modifier = Modifier.size(16.dp))
-            }
-            Surface(
-              color = MaterialTheme.colorScheme.surface,
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-              shape = RoundedCornerShape(8.dp),
-              modifier = Modifier.clickable(onClick = onQuantityClick),
+            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text("Pedir", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+          }
+        }
+      } else {
+        Surface(
+          shape = RoundedCornerShape(7.dp),
+          color = MaterialTheme.colorScheme.surface,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+              modifier = Modifier
+                .size(29.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(onClick = onDecrement),
+              contentAlignment = Alignment.Center,
             ) {
-              Text(
-                text = PriceParser.formatQuantity(quantity),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-              )
+              Icon(Icons.Rounded.Remove, contentDescription = "Restar", modifier = Modifier.size(15.dp))
             }
-            FilledIconButton(onClick = onIncrement, modifier = Modifier.size(32.dp)) {
-              Icon(Icons.Rounded.Add, contentDescription = "Sumar", modifier = Modifier.size(16.dp))
+            Text(
+              text = PriceParser.formatQuantity(quantity),
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier
+                .clickable(onClick = onQuantityClick)
+                .padding(horizontal = 10.dp),
+            )
+            Box(
+              modifier = Modifier
+                .size(29.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(onClick = onIncrement),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(Icons.Rounded.Add, contentDescription = "Sumar", modifier = Modifier.size(15.dp))
             }
           }
         }
       }
+    }
 
-      // Selector rápido de fracción en 1 toque cuando el producto ya está en el pedido
-      if (isSelected) {
+    // Control segmentado sobrio para fraccionar (Unidad · ½ Caja · Paq. · Bulto)
+    if (isSelected) {
+      Surface(
+        shape = RoundedCornerShape(7.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
         Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(2.dp),
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
           OrderFraction.entries.forEach { frac ->
-            val selectedFrac = activeFraction == frac
+            val sel = activeFraction == frac
             Surface(
               onClick = { onSelectFraction(frac) },
-              shape = CircleShape,
-              color = if (selectedFrac) {
-                MaterialTheme.colorScheme.primary
-              } else {
-                MaterialTheme.colorScheme.surface
-              },
-              border = BorderStroke(
-                1.dp,
-                if (selectedFrac) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-              ),
+              shape = RoundedCornerShape(5.dp),
+              color = if (sel) MaterialTheme.colorScheme.surface else Color.Transparent,
+              border = if (sel) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
               modifier = Modifier.weight(1f),
             ) {
               Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(vertical = 5.dp, horizontal = 4.dp),
+                modifier = Modifier.padding(vertical = 5.dp),
               ) {
                 Text(
                   text = frac.shortLabel,
                   style = MaterialTheme.typography.labelSmall,
-                  fontWeight = if (selectedFrac) FontWeight.Bold else FontWeight.Medium,
-                  color = if (selectedFrac) {
-                    MaterialTheme.colorScheme.onPrimary
-                  } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                  },
+                  fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                  color = if (sel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                   maxLines = 1,
                 )
               }

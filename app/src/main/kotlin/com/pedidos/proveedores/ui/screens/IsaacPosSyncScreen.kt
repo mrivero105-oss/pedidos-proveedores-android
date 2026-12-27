@@ -287,8 +287,8 @@ fun IsaacPosSyncScreen(
     bottomBar = {
       if (selectedPosIds.isNotEmpty()) {
         Surface(
-          tonalElevation = 4.dp,
-          shadowElevation = 8.dp,
+          color = MaterialTheme.colorScheme.surface,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Row(
@@ -874,18 +874,21 @@ fun IsaacPosSyncScreen(
 
 @Composable
 fun StockPosBadge(stock: Double, isLow: Boolean) {
-  val (bg, fg, label) = when {
-    stock <= 0.0 -> Triple(Color(0xFFDC2626).copy(alpha = 0.14f), Color(0xFFDC2626), "AGOTADO")
-    isLow -> Triple(Color(0xFFD97706).copy(alpha = 0.16f), Color(0xFFB45309), "Por agotarse: ${PriceParser.formatQuantity(stock)}")
-    else -> Triple(Color(0xFF16A34A).copy(alpha = 0.14f), Color(0xFF15803D), "Stock ${PriceParser.formatQuantity(stock)}")
+  val (dotColor, textColor, label) = when {
+    stock <= 0.0 -> Triple(com.pedidos.proveedores.ui.theme.ZeroStockRed, com.pedidos.proveedores.ui.theme.ZeroStockRed, "AGOTADO")
+    isLow -> Triple(LowStockAmber, MaterialTheme.colorScheme.onSurface, "Bajo: ${PriceParser.formatQuantity(stock)}")
+    else -> Triple(HealthyStockGreen, MaterialTheme.colorScheme.onSurfaceVariant, "Stock ${PriceParser.formatQuantity(stock)}")
   }
-  Surface(color = bg, shape = RoundedCornerShape(8.dp)) {
-    Text(
+  Surface(
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    shape = RoundedCornerShape(6.dp),
+  ) {
+    com.pedidos.proveedores.ui.components.StatusDotLabel(
       text = label,
-      style = MaterialTheme.typography.labelSmall,
-      fontWeight = FontWeight.Bold,
-      color = fg,
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+      dotColor = dotColor,
+      textColor = textColor,
+      modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
     )
   }
 }

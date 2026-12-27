@@ -122,20 +122,19 @@ fun ProveedorLogoAvatar(
       }
     }
   } else {
-    val avatarColor = remember(nombre) { providerAvatarColor(nombre) }
     val initials = remember(nombre) { providerInitials(nombre) }
     Surface(
-      color = avatarColor.copy(alpha = 0.14f),
+      color = MaterialTheme.colorScheme.surfaceVariant,
       shape = shape,
-      border = BorderStroke(1.dp, avatarColor.copy(alpha = 0.28f)),
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
       modifier = modifier.size(size),
     ) {
       Box(contentAlignment = Alignment.Center) {
         Text(
           text = initials,
           style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.Bold,
-          color = avatarColor,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
         )
       }
     }
