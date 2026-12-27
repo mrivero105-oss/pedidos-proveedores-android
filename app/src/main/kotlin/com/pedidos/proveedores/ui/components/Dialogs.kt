@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -42,6 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.pedidos.proveedores.domain.model.OrderFraction
+import com.pedidos.proveedores.domain.model.OrderFractionCalculator
 import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.Proveedor
 import com.pedidos.proveedores.domain.parser.PriceParser
@@ -411,6 +414,7 @@ fun ProductoFormDialog(
   )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ManualOrderItemDialog(
   onDismiss: () -> Unit,
@@ -426,7 +430,10 @@ fun ManualOrderItemDialog(
     onDismissRequest = onDismiss,
     title = { Text("Ítem fuera de catálogo") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+      ) {
         OutlinedTextField(
           value = nombre,
           onValueChange = {
@@ -438,6 +445,25 @@ fun ManualOrderItemDialog(
           keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
           modifier = Modifier.fillMaxWidth(),
         )
+        Text(
+          text = "Presentación / fracción",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          OrderFraction.entries.forEach { frac ->
+            val selected = OrderFractionCalculator.detectCatalogBaseFraction(unidad) == frac
+            FilterChip(
+              selected = selected,
+              onClick = { unidad = frac.defaultUnit },
+              shape = CircleShape,
+              label = { Text(frac.shortLabel) },
+            )
+          }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedTextField(
             value = cantidadText,
@@ -461,7 +487,7 @@ fun ManualOrderItemDialog(
         OutlinedTextField(
           value = precioText,
           onValueChange = { precioText = it },
-          label = { Text("Costo / Precio unitario (opcional)") },
+          label = { Text("Costo / Precio (opcional)") },
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
           modifier = Modifier.fillMaxWidth(),
@@ -474,11 +500,11 @@ fun ManualOrderItemDialog(
     confirmButton = {
       Button(
         onClick = {
-          val qty = PriceParser.parse(cantidadText)
+          val qty = PriceParser.parseDecimalInput(cantidadText)
           when {
             nombre.isBlank() -> error = "Ingresa el nombre del producto"
             qty == null || qty <= 0.0 -> error = "Ingresa una cantidad mayor a 0"
-            else -> onAdd(nombre.trim(), qty, unidad.trim().ifBlank { "u" }, PriceParser.parse(precioText))
+            else -> onAdd(nombre.trim(), qty, unidad.trim().ifBlank { "u" }, PriceParser.parseDecimalInput(precioText))
           }
         }
       ) {
@@ -491,33 +517,95 @@ fun ManualOrderItemDialog(
   )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QuantityInputDialog(
   producto: Producto,
   currentQuantity: Double,
   currentUnitPrice: Double?,
+  currentUnit: String = producto.unidad,
   onDismiss: () -> Unit,
-  onConfirm: (cantidad: Double, unitPrice: Double?, savePriceToCatalog: Boolean) -> Unit,
+  onConfirm: (cantidad: Double, unitPrice: Double?, customUnit: String, savePriceToCatalog: Boolean) -> Unit,
 ) {
-  var qtyText by remember {
+  var qtyText by remember(producto.id) {
     mutableStateOf(if (currentQuantity > 0.0) PriceParser.formatQuantity(currentQuantity) else "1")
   }
-  var priceText by remember {
+  var unitText by remember(producto.id) {
+    mutableStateOf(currentUnit.trim().ifBlank { producto.unidad.trim().ifBlank { "u" } })
+  }
+  var priceText by remember(producto.id) {
     mutableStateOf(currentUnitPrice?.let { PriceParser.formatQuantity(it) }.orEmpty())
   }
-  var saveToCatalog by remember { mutableStateOf(false) }
-  var invalid by remember { mutableStateOf(false) }
+  var calcHint by remember(producto.id) { mutableStateOf<String?>(null) }
+  var saveToCatalog by remember(producto.id) { mutableStateOf(false) }
+  var invalid by remember(producto.id) { mutableStateOf(false) }
+
+  val activeFraction = remember(unitText, producto.unidad) {
+    OrderFractionCalculator.detectActiveFraction(unitText, producto.unidad)
+  }
+  val isSameAsCatalogUnit = remember(unitText, producto.unidad) {
+    unitText.trim().equals(producto.unidad.trim(), ignoreCase = true)
+  }
+  val quickQuantities = listOf(0.5, 1.0, 2.0, 3.0, 6.0, 12.0)
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(producto.nombre) },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+      ) {
+        val catalogInfo = buildString {
+          append("Catálogo: ${producto.unidad.ifBlank { "u" }}")
+          producto.precio?.let { append(" · ${PriceParser.formatCurrency(it)}") }
+        }
         Text(
-          "Empaque: ${producto.unidad}",
-          style = MaterialTheme.typography.bodyMedium,
+          text = catalogInfo,
+          style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Text(
+          text = "Pedir por:",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          OrderFraction.entries.forEach { frac ->
+            FilterChip(
+              selected = activeFraction == frac,
+              onClick = {
+                val res = OrderFractionCalculator.resolve(producto, frac)
+                unitText = res.unitLabel
+                priceText = res.estimatedPrice?.let { PriceParser.formatQuantity(it) }.orEmpty()
+                calcHint = res.calculationNote
+                if (!res.isCatalogBaseUnit) saveToCatalog = false
+              },
+              shape = CircleShape,
+              label = { Text(frac.shortLabel) },
+            )
+          }
+        }
+
+        OutlinedTextField(
+          value = unitText,
+          onValueChange = {
+            unitText = it
+            calcHint = null
+            if (!it.trim().equals(producto.unidad.trim(), ignoreCase = true)) {
+              saveToCatalog = false
+            }
+          },
+          label = { Text("Presentación en el pedido") },
+          placeholder = { Text("unidad, media caja, paquete, bulto...") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+
         OutlinedTextField(
           value = qtyText,
           onValueChange = {
@@ -530,16 +618,45 @@ fun QuantityInputDialog(
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
           modifier = Modifier.fillMaxWidth(),
         )
+
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          quickQuantities.forEach { q ->
+            val label = if (q == 0.5) "½" else PriceParser.formatQuantity(q)
+            val currentParsed = PriceParser.parseDecimalInput(qtyText)
+            FilterChip(
+              selected = currentParsed != null && kotlin.math.abs(currentParsed - q) < 0.001,
+              onClick = {
+                qtyText = PriceParser.formatQuantity(q)
+                invalid = false
+              },
+              shape = CircleShape,
+              label = { Text(label) },
+            )
+          }
+        }
+
         OutlinedTextField(
           value = priceText,
           onValueChange = { priceText = it },
-          label = { Text("Costo / Precio unitario (opcional)") },
-          placeholder = { Text("Ej. 42.50") },
+          label = { Text("Costo por ${unitText.trim().ifBlank { "unidad" }} (opcional)") },
+          placeholder = { Text("Ej. 12,50") },
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
           modifier = Modifier.fillMaxWidth(),
         )
-        if (priceText.isNotBlank()) {
+
+        if (!calcHint.isNullOrBlank()) {
+          Text(
+            text = calcHint!!,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+
+        if (priceText.isNotBlank() && isSameAsCatalogUnit) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = saveToCatalog, onCheckedChange = { saveToCatalog = it })
             Text(
@@ -553,12 +670,18 @@ fun QuantityInputDialog(
     confirmButton = {
       Button(
         onClick = {
-          val parsedQty = if (qtyText.isBlank()) 0.0 else PriceParser.parse(qtyText)
+          val parsedQty = if (qtyText.isBlank()) 0.0 else PriceParser.parseDecimalInput(qtyText)
           if (parsedQty == null || parsedQty < 0.0) {
             invalid = true
           } else {
-            val parsedPrice = if (priceText.isBlank()) null else PriceParser.parse(priceText)
-            onConfirm(parsedQty, parsedPrice, saveToCatalog && parsedPrice != null)
+            val parsedPrice = if (priceText.isBlank()) null else PriceParser.parseDecimalInput(priceText)
+            val cleanUnit = unitText.trim().ifBlank { producto.unidad.trim().ifBlank { "u" } }
+            onConfirm(
+              parsedQty,
+              parsedPrice,
+              cleanUnit,
+              saveToCatalog && parsedPrice != null && isSameAsCatalogUnit,
+            )
           }
         }
       ) {

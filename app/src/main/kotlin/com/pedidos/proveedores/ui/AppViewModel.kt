@@ -37,6 +37,8 @@ import com.pedidos.proveedores.domain.model.IsaacPosProducto
 import com.pedidos.proveedores.domain.model.ModoImportacionCatalogo
 import com.pedidos.proveedores.domain.model.ModoIvaCatalogo
 import com.pedidos.proveedores.domain.model.MonedaCatalogo
+import com.pedidos.proveedores.domain.model.OrderFraction
+import com.pedidos.proveedores.domain.model.OrderFractionCalculator
 import com.pedidos.proveedores.domain.model.Pedido
 import com.pedidos.proveedores.domain.model.PedidoEstado
 import com.pedidos.proveedores.domain.model.PedidoItem
@@ -137,12 +139,23 @@ data class OrderDraftState(
   val proveedorId: Long? = null,
   val quantitiesByProductId: Map<Long, Double> = emptyMap(),
   val customPricesByProductId: Map<Long, Double> = emptyMap(),
+  val customUnitsByProductId: Map<Long, String> = emptyMap(),
+  val clearedPriceProductIds: Set<Long> = emptySet(),
   val manualItems: List<PedidoItem> = emptyList(),
   val notas: String = "",
   val incluirPrecios: Boolean = false,
 ) {
   val itemCount: Int
     get() = quantitiesByProductId.count { it.value > 0.0 } + manualItems.size
+
+  fun effectiveUnitFor(producto: Producto): String =
+    customUnitsByProductId[producto.id]?.takeIf { it.isNotBlank() } ?: producto.unidad
+
+  fun effectivePriceFor(producto: Producto): Double? = when {
+    customPricesByProductId.containsKey(producto.id) -> customPricesByProductId[producto.id]
+    producto.id in clearedPriceProductIds -> null
+    else -> producto.precio
+  }
 }
 
 @Serializable
@@ -160,6 +173,8 @@ private data class PersistedOrderDraft(
   val proveedorId: Long? = null,
   val quantitiesByProductId: Map<Long, Double> = emptyMap(),
   val customPricesByProductId: Map<Long, Double> = emptyMap(),
+  val customUnitsByProductId: Map<Long, String> = emptyMap(),
+  val clearedPriceProductIds: Set<Long> = emptySet(),
   val manualItems: List<PersistedManualItem> = emptyList(),
   val notas: String = "",
   val incluirPrecios: Boolean = false,
@@ -807,6 +822,8 @@ class AppViewModel(
         draft.copy(
           quantitiesByProductId = draft.quantitiesByProductId - productoId,
           customPricesByProductId = draft.customPricesByProductId - productoId,
+          customUnitsByProductId = draft.customUnitsByProductId - productoId,
+          clearedPriceProductIds = draft.clearedPriceProductIds - productoId,
         )
       }
       showMessage("Producto eliminado")
@@ -1587,6 +1604,8 @@ class AppViewModel(
       proveedorId = provId,
       quantitiesByProductId = persisted.quantitiesByProductId,
       customPricesByProductId = persisted.customPricesByProductId,
+      customUnitsByProductId = persisted.customUnitsByProductId,
+      clearedPriceProductIds = persisted.clearedPriceProductIds,
       manualItems = persisted.manualItems.map {
         PedidoItem(
           codigo = it.codigo,
@@ -1615,6 +1634,8 @@ class AppViewModel(
             proveedorId = draft.proveedorId,
             quantitiesByProductId = draft.quantitiesByProductId,
             customPricesByProductId = draft.customPricesByProductId,
+            customUnitsByProductId = draft.customUnitsByProductId,
+            clearedPriceProductIds = draft.clearedPriceProductIds,
             manualItems = draft.manualItems.map {
               PersistedManualItem(
                 codigo = it.codigo,
@@ -1678,12 +1699,60 @@ class AppViewModel(
     updateOrderDraft { draft ->
       val currentQty = draft.quantitiesByProductId[producto.id] ?: 0.0
       val next = (currentQty - 1.0).coerceAtLeast(0.0)
-      val updatedMap = if (next <= 0.0) {
-        draft.quantitiesByProductId - producto.id
+      if (next <= 0.0) {
+        draft.copy(
+          quantitiesByProductId = draft.quantitiesByProductId - producto.id,
+          customPricesByProductId = draft.customPricesByProductId - producto.id,
+          customUnitsByProductId = draft.customUnitsByProductId - producto.id,
+          clearedPriceProductIds = draft.clearedPriceProductIds - producto.id,
+        )
       } else {
-        draft.quantitiesByProductId + (producto.id to next)
+        draft.copy(quantitiesByProductId = draft.quantitiesByProductId + (producto.id to next))
       }
-      draft.copy(quantitiesByProductId = updatedMap)
+    }
+  }
+
+  /**
+   * Fracciona un producto directamente en el borrador (Unidad, Media caja, Paquete o Bulto)
+   * recalculando automáticamente el costo proporcional estimado si el catálogo tiene factor conocido.
+   */
+  fun setProductFraction(producto: Producto, fraction: OrderFraction) {
+    val resolved = OrderFractionCalculator.resolve(producto, fraction)
+    updateOrderDraft { draft ->
+      val base = if (draft.proveedorId != null && draft.proveedorId != producto.proveedorId) {
+        OrderDraftState(proveedorId = producto.proveedorId)
+      } else {
+        draft
+      }
+      val currentQty = base.quantitiesByProductId[producto.id] ?: 0.0
+      val updatedQty = if (currentQty <= 0.0) {
+        base.quantitiesByProductId + (producto.id to 1.0)
+      } else {
+        base.quantitiesByProductId
+      }
+      val updatedUnits = if (resolved.isCatalogBaseUnit && resolved.unitLabel.equals(producto.unidad.trim(), ignoreCase = true)) {
+        base.customUnitsByProductId - producto.id
+      } else {
+        base.customUnitsByProductId + (producto.id to resolved.unitLabel)
+      }
+      val (updatedPrices, updatedCleared) = when {
+        resolved.isCatalogBaseUnit -> {
+          (base.customPricesByProductId - producto.id) to (base.clearedPriceProductIds - producto.id)
+        }
+        resolved.estimatedPrice != null -> {
+          (base.customPricesByProductId + (producto.id to resolved.estimatedPrice)) to (base.clearedPriceProductIds - producto.id)
+        }
+        else -> {
+          (base.customPricesByProductId - producto.id) to (base.clearedPriceProductIds + producto.id)
+        }
+      }
+      base.copy(
+        proveedorId = producto.proveedorId,
+        quantitiesByProductId = updatedQty,
+        customPricesByProductId = updatedPrices,
+        customUnitsByProductId = updatedUnits,
+        clearedPriceProductIds = updatedCleared,
+      )
     }
   }
 
@@ -1691,32 +1760,49 @@ class AppViewModel(
     producto: Producto,
     quantity: Double,
     unitPrice: Double?,
-    savePriceToCatalog: Boolean,
+    customUnit: String? = null,
+    savePriceToCatalog: Boolean = false,
   ) {
+    val cleanUnit = customUnit?.trim()?.takeIf { it.isNotBlank() }
+    val isSameAsCatalogUnit = cleanUnit == null || cleanUnit.equals(producto.unidad.trim(), ignoreCase = true)
+
     updateOrderDraft { draft ->
       val base = if (draft.proveedorId != null && draft.proveedorId != producto.proveedorId) {
         OrderDraftState(proveedorId = producto.proveedorId)
       } else {
         draft
       }
-      val updatedQty = if (quantity <= 0.0) {
-        base.quantitiesByProductId - producto.id
-      } else {
-        base.quantitiesByProductId + (producto.id to quantity)
+      if (quantity <= 0.0) {
+        return@updateOrderDraft base.copy(
+          proveedorId = producto.proveedorId,
+          quantitiesByProductId = base.quantitiesByProductId - producto.id,
+          customPricesByProductId = base.customPricesByProductId - producto.id,
+          customUnitsByProductId = base.customUnitsByProductId - producto.id,
+          clearedPriceProductIds = base.clearedPriceProductIds - producto.id,
+        )
       }
-      val updatedPrices = if (unitPrice != null) {
-        base.customPricesByProductId + (producto.id to unitPrice)
+      val updatedQty = base.quantitiesByProductId + (producto.id to quantity)
+      val updatedUnits = if (isSameAsCatalogUnit) {
+        base.customUnitsByProductId - producto.id
       } else {
-        base.customPricesByProductId - producto.id
+        base.customUnitsByProductId + (producto.id to cleanUnit)
+      }
+      val (updatedPrices, updatedCleared) = when {
+        unitPrice != null -> (base.customPricesByProductId + (producto.id to unitPrice)) to (base.clearedPriceProductIds - producto.id)
+        !isSameAsCatalogUnit -> (base.customPricesByProductId - producto.id) to (base.clearedPriceProductIds + producto.id)
+        else -> (base.customPricesByProductId - producto.id) to (base.clearedPriceProductIds + producto.id)
       }
       base.copy(
         proveedorId = producto.proveedorId,
         quantitiesByProductId = updatedQty,
         customPricesByProductId = updatedPrices,
+        customUnitsByProductId = updatedUnits,
+        clearedPriceProductIds = updatedCleared,
       )
     }
 
-    if (savePriceToCatalog && unitPrice != null) {
+    // Protección: solo guardar al catálogo si la presentación coincide con la unidad base del catálogo
+    if (savePriceToCatalog && unitPrice != null && isSameAsCatalogUnit) {
       viewModelScope.launch {
         repository.saveProducto(producto.copy(precio = unitPrice), pricingSettingsStore.settings.value)
       }
@@ -1881,12 +1967,13 @@ class AppViewModel(
       .filter { it.value > 0.0 }
       .mapNotNull { (prodId, qty) ->
         val prod = provProducts[prodId] ?: return@mapNotNull null
-        val effectivePrice = draft.customPricesByProductId[prodId] ?: prod.precio
+        val effectivePrice = draft.effectivePriceFor(prod)
+        val effectiveUnit = draft.effectiveUnitFor(prod)
         PedidoItem(
           productoId = prod.id,
           codigo = prod.codigo,
           nombre = prod.nombre,
-          unidad = prod.unidad,
+          unidad = effectiveUnit,
           precioUnitario = effectivePrice,
           cantidad = qty,
         )
@@ -1956,14 +2043,24 @@ class AppViewModel(
     val provProducts = productos.value.filter { it.proveedorId == pedido.proveedorId }.associateBy { it.id }
     val quantities = mutableMapOf<Long, Double>()
     val customPrices = mutableMapOf<Long, Double>()
+    val customUnits = mutableMapOf<Long, String>()
+    val clearedPrices = mutableSetOf<Long>()
     val manuals = mutableListOf<PedidoItem>()
 
     for (item in pedido.items) {
       val prodId = item.productoId
-      if (prodId != null && provProducts.containsKey(prodId)) {
+      val prod = prodId?.let { provProducts[it] }
+      if (prodId != null && prod != null) {
         quantities[prodId] = (quantities[prodId] ?: 0.0) + item.cantidad
         if (item.precioUnitario != null) {
           customPrices[prodId] = item.precioUnitario
+          clearedPrices.remove(prodId)
+        } else if (prod.precio != null) {
+          clearedPrices.add(prodId)
+        }
+        val cleanItemUnit = item.unidad.trim()
+        if (cleanItemUnit.isNotBlank() && !cleanItemUnit.equals(prod.unidad.trim(), ignoreCase = true)) {
+          customUnits[prodId] = cleanItemUnit
         }
       } else {
         manuals.add(item.copy(id = 0L, pedidoId = 0L))
@@ -1976,6 +2073,8 @@ class AppViewModel(
         proveedorId = pedido.proveedorId,
         quantitiesByProductId = quantities,
         customPricesByProductId = customPrices,
+        customUnitsByProductId = customUnits,
+        clearedPriceProductIds = clearedPrices,
         manualItems = manuals,
         notas = pedido.notas,
         incluirPrecios = pedido.incluirPrecios,

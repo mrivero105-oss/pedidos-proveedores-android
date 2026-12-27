@@ -72,6 +72,8 @@ import com.pedidos.proveedores.domain.model.Pedido
 import com.pedidos.proveedores.domain.model.Producto
 import com.pedidos.proveedores.domain.model.ProveedorResumen
 import com.pedidos.proveedores.domain.model.StockAlertLevel
+import com.pedidos.proveedores.domain.model.OrderFraction
+import com.pedidos.proveedores.domain.model.OrderFractionCalculator
 import com.pedidos.proveedores.domain.model.classifyStockAlert
 import com.pedidos.proveedores.domain.parser.PriceParser
 import com.pedidos.proveedores.ui.OrderDraftState
@@ -95,7 +97,8 @@ fun NuevoPedidoScreen(
   onSelectProveedor: (Long) -> Unit,
   onIncrementProduct: (Producto) -> Unit,
   onDecrementProduct: (Producto) -> Unit,
-  onSetProductQuantityAndPrice: (Producto, Double, Double?, Boolean) -> Unit,
+  onSelectProductFraction: (Producto, OrderFraction) -> Unit,
+  onSetProductQuantityAndPrice: (Producto, Double, Double?, String?, Boolean) -> Unit,
   onAddManualItem: (nombre: String, cantidad: Double, unidad: String, precio: Double?) -> Unit,
   onRemoveManualItem: (Int) -> Unit,
   onNotesChange: (String) -> Unit,
@@ -538,18 +541,21 @@ fun NuevoPedidoScreen(
       } else {
         items(filteredProducts, key = { "order_prod_${it.id}" }) { producto ->
           val qty = draft.quantitiesByProductId[producto.id] ?: 0.0
-          val effectivePrice = draft.customPricesByProductId[producto.id] ?: producto.precio
+          val effectivePrice = draft.effectivePriceFor(producto)
+          val effectiveUnit = draft.effectiveUnitFor(producto)
           val effectiveMin = maxOf(
             lowStockThreshold,
             producto.isaacPosId?.let { posMinStockById[it] } ?: lowStockThreshold,
           )
           ProductOrderCard(
             producto = producto,
+            effectiveUnit = effectiveUnit,
             effectivePrice = effectivePrice,
             lowStockThreshold = effectiveMin,
             quantity = qty,
             onIncrement = { onIncrementProduct(producto) },
             onDecrement = { onDecrementProduct(producto) },
+            onSelectFraction = { fraction -> onSelectProductFraction(producto, fraction) },
             onQuantityClick = { quantityDialogProduct = producto },
           )
         }
@@ -695,11 +701,12 @@ fun NuevoPedidoScreen(
     QuantityInputDialog(
       producto = prod,
       currentQuantity = draft.quantitiesByProductId[prod.id] ?: 0.0,
-      currentUnitPrice = draft.customPricesByProductId[prod.id] ?: prod.precio,
+      currentUnitPrice = draft.effectivePriceFor(prod),
+      currentUnit = draft.effectiveUnitFor(prod),
       onDismiss = { quantityDialogProduct = null },
-      onConfirm = { newQty, newPrice, saveToCatalog ->
+      onConfirm = { newQty, newPrice, customUnit, saveToCatalog ->
         quantityDialogProduct = null
-        onSetProductQuantityAndPrice(prod, newQty, newPrice, saveToCatalog)
+        onSetProductQuantityAndPrice(prod, newQty, newPrice, customUnit, saveToCatalog)
       },
     )
   }
@@ -708,14 +715,21 @@ fun NuevoPedidoScreen(
 @Composable
 private fun ProductOrderCard(
   producto: Producto,
+  effectiveUnit: String,
   effectivePrice: Double?,
   lowStockThreshold: Double,
   quantity: Double,
   onIncrement: () -> Unit,
   onDecrement: () -> Unit,
+  onSelectFraction: (OrderFraction) -> Unit,
   onQuantityClick: () -> Unit,
 ) {
   val isSelected = quantity > 0.0
+  val activeFraction = remember(effectiveUnit, producto.unidad) {
+    OrderFractionCalculator.detectActiveFraction(effectiveUnit, producto.unidad)
+  }
+  val isFractioned = !effectiveUnit.trim().equals(producto.unidad.trim(), ignoreCase = true)
+
   Card(
     shape = RoundedCornerShape(20.dp),
     colors = CardDefaults.cardColors(
@@ -734,76 +748,129 @@ private fun ProductOrderCard(
       .fillMaxWidth()
       .clickable(onClick = onQuantityClick),
   ) {
-    Row(
+    Column(
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 13.dp, vertical = 11.dp),
-      verticalAlignment = Alignment.CenterVertically,
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      if (!producto.imagenRuta.isNullOrBlank()) {
-        ProductThumbnail(
-          imagePath = producto.imagenRuta,
-          contentDescription = producto.nombre,
-          size = 42.dp,
-        )
-        Spacer(Modifier.width(8.dp))
-      }
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = producto.nombre,
-          style = MaterialTheme.typography.bodyMedium,
-          fontWeight = FontWeight.SemiBold,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
-        val subtitle = buildList {
-          add(producto.unidad)
-          if (effectivePrice != null) add(PriceParser.formatCurrency(effectivePrice))
-        }.joinToString(" · ")
-        Text(
-          text = subtitle,
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (producto.stockPos != null) {
-          Spacer(Modifier.height(3.dp))
-          StockPosBadge(stock = producto.stockPos, isLow = producto.stockPos <= lowStockThreshold)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        if (!producto.imagenRuta.isNullOrBlank()) {
+          ProductThumbnail(
+            imagePath = producto.imagenRuta,
+            contentDescription = producto.nombre,
+            size = 42.dp,
+          )
+          Spacer(Modifier.width(8.dp))
         }
-      }
-      Spacer(Modifier.width(6.dp))
-      if (!isSelected) {
-        FilledTonalButton(
-          onClick = onIncrement,
-          shape = RoundedCornerShape(10.dp),
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-          Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(3.dp))
-          Text("Pedir", style = MaterialTheme.typography.labelLarge)
-        }
-      } else {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-          FilledTonalIconButton(onClick = onDecrement, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Rounded.Remove, contentDescription = "Restar", modifier = Modifier.size(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = producto.nombre,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+          val subtitle = buildList {
+            add(effectiveUnit.ifBlank { "u" })
+            if (effectivePrice != null) add(PriceParser.formatCurrency(effectivePrice))
+            if (isSelected && effectivePrice != null && quantity != 1.0) {
+              add("= ${PriceParser.formatCurrency(effectivePrice * quantity)}")
+            }
+          }.joinToString(" · ")
+          Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (isFractioned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (isFractioned) FontWeight.SemiBold else FontWeight.Normal,
+          )
+          if (producto.stockPos != null) {
+            Spacer(Modifier.height(3.dp))
+            StockPosBadge(stock = producto.stockPos, isLow = producto.stockPos <= lowStockThreshold)
           }
-          Surface(
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.clickable(onClick = onQuantityClick),
+        }
+        Spacer(Modifier.width(6.dp))
+        if (!isSelected) {
+          FilledTonalButton(
+            onClick = onIncrement,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
           ) {
-            Text(
-              text = PriceParser.formatQuantity(quantity),
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            )
+            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(3.dp))
+            Text("Pedir", style = MaterialTheme.typography.labelLarge)
           }
-          FilledIconButton(onClick = onIncrement, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Rounded.Add, contentDescription = "Sumar", modifier = Modifier.size(16.dp))
+        } else {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+          ) {
+            FilledTonalIconButton(onClick = onDecrement, modifier = Modifier.size(32.dp)) {
+              Icon(Icons.Rounded.Remove, contentDescription = "Restar", modifier = Modifier.size(16.dp))
+            }
+            Surface(
+              color = MaterialTheme.colorScheme.surface,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              shape = RoundedCornerShape(8.dp),
+              modifier = Modifier.clickable(onClick = onQuantityClick),
+            ) {
+              Text(
+                text = PriceParser.formatQuantity(quantity),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+              )
+            }
+            FilledIconButton(onClick = onIncrement, modifier = Modifier.size(32.dp)) {
+              Icon(Icons.Rounded.Add, contentDescription = "Sumar", modifier = Modifier.size(16.dp))
+            }
+          }
+        }
+      }
+
+      // Selector rápido de fracción en 1 toque cuando el producto ya está en el pedido
+      if (isSelected) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          OrderFraction.entries.forEach { frac ->
+            val selectedFrac = activeFraction == frac
+            Surface(
+              onClick = { onSelectFraction(frac) },
+              shape = CircleShape,
+              color = if (selectedFrac) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.surface
+              },
+              border = BorderStroke(
+                1.dp,
+                if (selectedFrac) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+              ),
+              modifier = Modifier.weight(1f),
+            ) {
+              Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(vertical = 5.dp, horizontal = 4.dp),
+              ) {
+                Text(
+                  text = frac.shortLabel,
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = if (selectedFrac) FontWeight.Bold else FontWeight.Medium,
+                  color = if (selectedFrac) {
+                    MaterialTheme.colorScheme.onPrimary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  },
+                  maxLines = 1,
+                )
+              }
+            }
           }
         }
       }

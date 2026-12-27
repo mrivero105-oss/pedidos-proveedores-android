@@ -251,8 +251,11 @@ fun MainNavigation(
                     onSelectProveedor = { viewModel.startOrderForProveedor(it) },
                     onIncrementProduct = { viewModel.incrementProduct(it) },
                     onDecrementProduct = { viewModel.decrementProduct(it) },
-                    onSetProductQuantityAndPrice = { prod, qty, price, saveToCatalog ->
-                      viewModel.setProductQuantityAndPrice(prod, qty, price, saveToCatalog)
+                    onSelectProductFraction = { prod, fraction ->
+                      viewModel.setProductFraction(prod, fraction)
+                    },
+                    onSetProductQuantityAndPrice = { prod, qty, price, customUnit, saveToCatalog ->
+                      viewModel.setProductQuantityAndPrice(prod, qty, price, customUnit, saveToCatalog)
                     },
                     onAddManualItem = { n, c, u, p -> viewModel.addManualItem(n, c, u, p) },
                     onRemoveManualItem = { viewModel.removeManualItem(it) },
